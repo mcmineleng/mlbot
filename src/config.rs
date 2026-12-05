@@ -154,6 +154,152 @@ fn normalize_unix_path(s: &str, base: &Path) -> String {
     }
 }
 
+/// 在 TOML 解析「之前」对原始文本做环境变量展开。
+///
+/// 语义对齐 TOML 引号规则：
+///   * 双引号基本串 "unix:$HOME/123.sock"  -> 展开 $VAR / ${VAR}
+///   * 单引号字面量串 'unix:$HOME/123.sock' -> 原样保留，不展开
+/// 因为 toml crate 解析后两种引号都归一成同一个 String，引号信息会丢失，
+/// 所以必须在解析前基于原始文本处理。对所有配置项（不限 *.uri）生效。
+pub fn expand_env_in_toml(src: &str) -> String {
+    let bytes: Vec<char> = src.chars().collect();
+    let n = bytes.len();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            // 注释：整行原样拷贝
+            '#' => {
+                while i < n && bytes[i] != '\n' {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            // 单引号字面量串：不展开
+            '\'' => {
+                if i + 2 < n && bytes[i + 1] == '\'' && bytes[i + 2] == '\'' {
+                    out.push_str("'''");
+                    i += 3;
+                    while i < n {
+                        if i + 2 < n && bytes[i] == '\'' && bytes[i + 1] == '\'' && bytes[i + 2] == '\'' {
+                            out.push_str("'''");
+                            i += 3;
+                            break;
+                        } else {
+                            out.push(bytes[i]);
+                            i += 1;
+                        }
+                    }
+                } else {
+                    out.push('\'');
+                    i += 1;
+                    while i < n && bytes[i] != '\'' {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                    if i < n {
+                        out.push('\'');
+                        i += 1;
+                    }
+                }
+            }
+            // 双引号基本串：展开 $VAR / ${VAR}，保留转义
+            '"' => {
+                if i + 2 < n && bytes[i + 1] == '"' && bytes[i + 2] == '"' {
+                    out.push_str("\"\"\"");
+                    i += 3;
+                    while i < n {
+                        if i + 2 < n && bytes[i] == '"' && bytes[i + 1] == '"' && bytes[i + 2] == '"' {
+                            out.push_str("\"\"\"");
+                            i += 3;
+                            break;
+                        } else if bytes[i] == '\\' {
+                            if i + 1 < n {
+                                out.push(bytes[i]);
+                                out.push(bytes[i + 1]);
+                                i += 2;
+                            } else {
+                                out.push(bytes[i]);
+                                i += 1;
+                            }
+                        } else if bytes[i] == '$' {
+                            i += expand_dollar(&bytes, i, &mut out);
+                        } else {
+                            out.push(bytes[i]);
+                            i += 1;
+                        }
+                    }
+                } else {
+                    out.push('"');
+                    i += 1;
+                    while i < n && bytes[i] != '"' {
+                        if bytes[i] == '\\' {
+                            if i + 1 < n {
+                                out.push(bytes[i]);
+                                out.push(bytes[i + 1]);
+                                i += 2;
+                            } else {
+                                out.push(bytes[i]);
+                                i += 1;
+                            }
+                        } else if bytes[i] == '$' {
+                            i += expand_dollar(&bytes, i, &mut out);
+                        } else {
+                            out.push(bytes[i]);
+                            i += 1;
+                        }
+                    }
+                    if i < n {
+                        out.push('"');
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 在 bytes[i]=='$' 处展开一个变量，返回消耗的字节数；把结果写入 out。
+fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
+    if i + 1 < bytes.len() && bytes[i + 1] == '{' {
+        // ${VAR}
+        let mut j = i + 2;
+        let mut name = String::new();
+        while j < bytes.len() && bytes[j] != '}' {
+            name.push(bytes[j]);
+            j += 1;
+        }
+        let end = if j < bytes.len() { j + 1 } else { j };
+        match std::env::var(&name) {
+            Ok(v) => out.push_str(&v),
+            Err(_) => tracing::warn!("环境变量 {} 未设置，展开为空", name),
+        }
+        end - i
+    } else {
+        let mut j = i + 1;
+        let mut name = String::new();
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == '_') {
+            name.push(bytes[j]);
+            j += 1;
+        }
+        if name.is_empty() {
+            // 孤立 '$'，字面量保留
+            out.push('$');
+            return 1;
+        }
+        match std::env::var(&name) {
+            Ok(v) => out.push_str(&v),
+            Err(_) => tracing::warn!("环境变量 {} 未设置，展开为空", name),
+        }
+        j - i
+    }
+}
+
 /// 一个 *.uri 配置项：单值或数组。用 untagged 枚举天然支持两种 TOML 形态。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -227,6 +373,7 @@ impl Config {
         let path = dir.join("config.toml");
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("读取配置 {} 失败: {}", path.display(), e))?;
+        let raw = expand_env_in_toml(&raw);
         let rc: RawConfig = toml::from_str(&raw)?;
 
         let http = rc.connect.as_ref().and_then(|c| c.http.as_ref())
@@ -293,7 +440,7 @@ pub fn load_plugins(base_dir: &Path) -> anyhow::Result<Vec<PluginEntry>> {
     let path = base_dir.join("plugins.toml");
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| anyhow::anyhow!("读取 {} 失败: {}", path.display(), e))?;
-    let rp: RawPlugins = toml::from_str(&raw)?;
+    let rp: RawPlugins = toml::from_str(&expand_env_in_toml(&raw))?;
     Ok(rp.plugins.unwrap_or_default())
 }
 
@@ -327,7 +474,47 @@ impl Manifest {
         let path = plugin_dir.join("manifest.toml");
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("读取 manifest {} 失败: {}", path.display(), e))?;
-        let m: Manifest = toml::from_str(&raw)?;
+        let m: Manifest = toml::from_str(&expand_env_in_toml(&raw))?;
         Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_double_quoted() {
+        std::env::set_var("MLBOT_TEST_HOME", "/home/mineleng");
+        let src = r#"connect.event.uri = "unix:$MLBOT_TEST_HOME/123.sock""#;
+        let out = expand_env_in_toml(src);
+        assert_eq!(out, r#"connect.event.uri = "unix:/home/mineleng/123.sock""#);
+        std::env::remove_var("MLBOT_TEST_HOME");
+    }
+
+    #[test]
+    fn keep_single_quoted_literal() {
+        std::env::set_var("MLBOT_TEST_HOME", "/home/mineleng");
+        let src = "connect.event.uri = 'unix:$MLBOT_TEST_HOME/123.sock'";
+        let out = expand_env_in_toml(src);
+        assert_eq!(out, "connect.event.uri = 'unix:$MLBOT_TEST_HOME/123.sock'");
+        std::env::remove_var("MLBOT_TEST_HOME");
+    }
+
+    #[test]
+    fn brace_form_and_unset() {
+        let src = r#"a = "${MLBOT_TEST_UNSET}/x" b = "$MLBOT_TEST_UNSET2""#;
+        let out = expand_env_in_toml(src);
+        assert_eq!(out, r#"a = "/x" b = """#);
+    }
+
+    #[test]
+    fn comment_not_expanded() {
+        std::env::set_var("MLBOT_TEST_HOME", "/home/x");
+        let src = r#"# note $MLBOT_TEST_HOME
+k = "v""#;
+        let out = expand_env_in_toml(src);
+        assert!(out.contains("# note $MLBOT_TEST_HOME"));
+        std::env::remove_var("MLBOT_TEST_HOME");
     }
 }
