@@ -17,11 +17,33 @@ use std::sync::Arc;
 
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+/// 是否给日志上色。规则：
+/// 1. 设了 COLOR_FORCE（无论值）→ 强制上色；
+/// 2. 否则设了 MAKE_TERMERR（兼容 make 的标准工具变量，表示 stderr 视为终端）→ 上色；
+/// 3. 否则只有 stderr 真的是 tty 才上色，管道/重定向到文件一律不上色。
+fn log_use_color() -> bool {
+    if std::env::var_os("COLOR_FORCE").is_some() {
+        return true;
+    }
+    if std::env::var_os("MAKE_TERMERR").is_some() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: STDERR_FILENO 是常量 2，isatty 对合法 fd 调用安全。
+        unsafe { libc::isatty(libc::STDERR_FILENO) == 1 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_ansi(log_use_color()))
         .init();
 
     let cfg = Arc::new(config::Config::load()?);
