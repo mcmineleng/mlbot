@@ -51,19 +51,22 @@ impl SchemeEndpoint {
 ///   http://host:port  |  http://unix:/path  |  http://unix:fd:N
 ///   ws://...          （同上）
 ///   tcp://host:port
-///   unix:/path | unix:///path | unix:fd:N
-pub fn parse_uri(s: &str) -> anyhow::Result<SchemeEndpoint> {
-    let (scheme, rest) = if let Some(r) = s.strip_prefix("http://") {
-        (Scheme::Http, r)
+///   unix:/abs | unix:./rel | unix:rel | unix:///abs | unix:fd:N
+/// `base` 为配置目录（MLBOT_CONFIG），用于把 unix 相对路径归一化为绝对路径——
+/// 插件子进程会 chdir 到自身目录，若传相对路径会指错位置。
+pub fn parse_uri(s: &str, base: &Path) -> anyhow::Result<SchemeEndpoint> {
+    // (scheme, rest, 是否显式声明了 unix 传输)
+    let (scheme, rest, forced_unix) = if let Some(r) = s.strip_prefix("http://") {
+        (Scheme::Http, r, false)
     } else if let Some(r) = s.strip_prefix("ws://") {
-        (Scheme::Ws, r)
+        (Scheme::Ws, r, false)
     } else if let Some(r) = s.strip_prefix("tcp://") {
-        (Scheme::Raw, r)
+        (Scheme::Raw, r, false)
     } else if let Some(r) = s.strip_prefix("unix://") {
         // unix:///abs/path
-        (Scheme::Raw, r)
+        (Scheme::Raw, r, true)
     } else if let Some(r) = s.strip_prefix("unix:") {
-        (Scheme::Raw, r)
+        (Scheme::Raw, r, true)
     } else {
         anyhow::bail!("无法识别的 uri 协议: {}", s);
     };
@@ -71,27 +74,39 @@ pub fn parse_uri(s: &str) -> anyhow::Result<SchemeEndpoint> {
     // http/ws 内部允许再套一层 unix:
     let ep = if scheme == Scheme::Http || scheme == Scheme::Ws {
         if let Some(p) = rest.strip_prefix("unix:") {
-            parse_unix_or_fd(p)?
+            parse_unix_or_fd(p, base)?
         } else {
             parse_tcp(rest)?
         }
+    } else if forced_unix {
+        // 显式 unix: 前缀：rest 一律当作 socket 路径（fd: 例外），不再尝试按 tcp 解析。
+        parse_unix_or_fd(rest, base)?
     } else {
-        parse_raw_rest(rest)?
+        parse_raw_rest(rest, base)?
     };
 
     Ok(SchemeEndpoint { scheme, ep })
 }
 
-/// raw 端点剩余串解析：fd: 仅 Unix；绝对/盘符路径 -> Unix；其余 -> tcp。
-fn parse_raw_rest(rest: &str) -> anyhow::Result<Endpoint> {
+/// raw 端点剩余串解析（无显式协议前缀时）：fd: 仅 Unix；绝对/盘符/相对路径 -> Unix；其余 -> tcp。
+fn parse_raw_rest(rest: &str, base: &Path) -> anyhow::Result<Endpoint> {
     #[cfg(unix)]
     if let Some(fd) = rest.strip_prefix("fd:") {
         return Ok(Endpoint::Fd { fd: fd.parse()? });
     }
-    if is_unix_path(rest) {
-        return Ok(Endpoint::Unix { path: normalize_path(rest) });
+    if is_unix_path(rest) || is_relative_path(rest) {
+        return Ok(Endpoint::Unix { path: normalize_unix_path(rest, base) });
     }
     parse_tcp(rest)
+}
+
+/// 是否为相对路径形式（./ x/ ../ 或纯文件名），用于无显式协议时的启发式判定。
+fn is_relative_path(s: &str) -> bool {
+    s.starts_with("./")
+        || s.starts_with("../")
+        || s == "."
+        || s == ".."
+        || (!s.contains(':') && !s.contains('\\') && s.ends_with(".sock"))
 }
 
 /// 判定是否为 UDS 路径而非 host:port：以 / 开头、Windows 盘符、或含反斜杠。
@@ -118,12 +133,25 @@ fn parse_tcp(rest: &str) -> anyhow::Result<Endpoint> {
     Ok(Endpoint::Tcp { host: host.to_string(), port: port.parse()? })
 }
 
-fn parse_unix_or_fd(rest: &str) -> anyhow::Result<Endpoint> {
+fn parse_unix_or_fd(rest: &str, base: &Path) -> anyhow::Result<Endpoint> {
     #[cfg(unix)]
     if let Some(fd) = rest.strip_prefix("fd:") {
         return Ok(Endpoint::Fd { fd: fd.parse()? });
     }
-    Ok(Endpoint::Unix { path: normalize_path(rest.trim_start_matches('/')) })
+    Ok(Endpoint::Unix { path: normalize_unix_path(rest, base) })
+}
+
+/// 归一化 UDS 路径：反斜杠统一成 /；相对路径相对 base（MLBOT_CONFIG）展开为绝对路径。
+fn normalize_unix_path(s: &str, base: &Path) -> String {
+    let norm = normalize_path(s);
+    let p = std::path::Path::new(&norm);
+    if p.is_relative() {
+        base.join(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        norm
+    }
 }
 
 /// 一个 *.uri 配置项：单值或数组。用 untagged 枚举天然支持两种 TOML 形态。
@@ -135,10 +163,10 @@ pub enum UriValue {
 }
 
 impl UriValue {
-    pub fn parse_all(&self) -> anyhow::Result<Vec<SchemeEndpoint>> {
+    pub fn parse_all(&self, base: &Path) -> anyhow::Result<Vec<SchemeEndpoint>> {
         match self {
-            UriValue::One(s) => Ok(vec![parse_uri(s)?]),
-            UriValue::Many(v) => v.iter().map(|x| parse_uri(x)).collect(),
+            UriValue::One(s) => Ok(vec![parse_uri(s, base)?]),
+            UriValue::Many(v) => v.iter().map(|x| parse_uri(x, base)).collect(),
         }
     }
 }
@@ -203,13 +231,13 @@ impl Config {
 
         let http = rc.connect.as_ref().and_then(|c| c.http.as_ref())
             .and_then(|h| h.uri.as_ref())
-            .map(|u| u.parse_all()).transpose()?.unwrap_or_default();
+            .map(|u| u.parse_all(&dir)).transpose()?.unwrap_or_default();
         let event = rc.connect.as_ref().and_then(|c| c.event.as_ref())
             .and_then(|h| h.uri.as_ref())
-            .map(|u| u.parse_all()).transpose()?.unwrap_or_default();
+            .map(|u| u.parse_all(&dir)).transpose()?.unwrap_or_default();
         let adapter = rc.connect.as_ref().and_then(|c| c.adapter.as_ref())
             .and_then(|h| h.uri.as_ref())
-            .map(|u| u.parse_all()).transpose()?.unwrap_or_default();
+            .map(|u| u.parse_all(&dir)).transpose()?.unwrap_or_default();
 
         if event.is_empty() {
             anyhow::bail!("connect.event.uri 必须至少配置一个（万能 socket 总线）");
