@@ -430,8 +430,17 @@ pub struct Config {
 /// 定位到出错行/列，附上原文片段，并把 toml 的类型/语法原因翻成中文一句话。
 /// 只说「这里应该是什么」，不教怎么改（修法见 README）。
 fn explain_toml_err(raw: &str, path: &std::path::Path, e: &toml::de::Error) -> String {
-    let (ln, col) = e.line_col().unwrap_or((0, 0));
-    let line_text = raw.lines().nth(ln.saturating_sub(1)).unwrap_or("").trim();
+    // toml 0.8 的 de::Error 没有 line_col()，用 span()（字节区间）换算行列
+    let (ln, col, line_text) = if let Some(span) = e.span() {
+        let start = span.start.min(raw.len());
+        let up_to = &raw[..start];
+        let ln = up_to.chars().filter(|&c| c == '\n').count() + 1;
+        let col = up_to.chars().rev().take_while(|&c| c != '\n').count() + 1;
+        let lt = raw.lines().nth(ln.saturating_sub(1)).unwrap_or("").trim().to_string();
+        (ln, col, lt)
+    } else {
+        (0, 0, String::new())
+    };
     format!(
         "配置文件 {} 第 {} 行第 {} 列解析失败：\n    出错内容：{}\n    {}",
         path.display(),
