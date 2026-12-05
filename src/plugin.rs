@@ -17,10 +17,20 @@ pub struct RunningPlugin {
     pub id: String,
     pub dir: PathBuf,
     pub child: Option<Child>,
+    /// 当前插件进程的有效 PID：mlbot 自己 spawn 的取 child.id()；
+    /// 若是自定义 restart 脚本自行拉起、并把新 PID 写回，则记在这里。
+    pub pid: Option<u32>,
     pub start_cmd: Option<String>,
     pub stop_cmd: Option<String>,
     pub restart_cmd: Option<String>,
     pub reload_cmd: Option<String>,
+}
+
+impl RunningPlugin {
+    /// 生效 PID：优先外部写回的 pid，其次子进程的 pid。
+    fn effective_pid(&self) -> Option<u32> {
+        self.pid.or_else(|| self.child.as_ref().and_then(|c| c.id()))
+    }
 }
 
 #[derive(Clone)]
@@ -71,6 +81,7 @@ impl PluginManager {
             id: e.id.clone(),
             dir: pdir.clone(),
             child: None,
+            pid: None,
             start_cmd: run.start.clone(),
             stop_cmd: run.stop.clone(),
             restart_cmd: run.restart.clone(),
@@ -78,14 +89,18 @@ impl PluginManager {
         };
 
         if let Some(start) = run.start.clone() {
-            rp.child = Some(self.spawn_shell(&start, &pdir)?);
+            let child = self.spawn_shell(&start, &pdir)?;
+            rp.pid = child.id();
+            rp.child = Some(child);
         } else {
             // 没有 start：尝试直接 exec 目录内的同名可执行
             let candidate = pdir.join(&e.id);
             if candidate.exists() {
                 let mut cmd = Command::new(candidate);
                 self.setup_cmd(&mut cmd, &pdir);
-                rp.child = Some(cmd.spawn()?);
+                let child = cmd.spawn()?;
+                rp.pid = child.id();
+                rp.child = Some(child);
             }
         }
 
@@ -116,8 +131,9 @@ impl PluginManager {
     pub async fn stop_one(&self, id: &str) -> anyhow::Result<()> {
         let mut guard = self.inner.lock().await;
         if let Some(mut rp) = guard.plugins.remove(id) {
+            let pid = rp.effective_pid();
             if let Some(cmd) = rp.stop_cmd.take() {
-                let _ = spawn_shell_detached(&cmd, &rp.dir);
+                let _ = spawn_shell_detached(&cmd, &rp.dir, pid, &self.mlbot_socket);
             }
             if let Some(mut child) = rp.child.take() {
                 drop(guard);
@@ -132,12 +148,10 @@ impl PluginManager {
         let guard = self.inner.lock().await;
         if let Some(rp) = guard.plugins.get(id) {
             if let Some(cmd) = rp.reload_cmd.clone() {
-                let _ = spawn_shell_detached(&cmd, &rp.dir);
+                let _ = spawn_shell_detached(&cmd, &rp.dir, rp.effective_pid(), &self.mlbot_socket);
             } else {
-                if let Some(child) = rp.child.as_ref() {
-                    if let Some(pid) = child.id() {
-                        send_hup(pid);
-                    }
+                if let Some(pid) = rp.effective_pid() {
+                    send_hup(pid);
                 }
             }
         }
@@ -145,16 +159,35 @@ impl PluginManager {
     }
 
     pub async fn restart_one(&self, id: &str) -> anyhow::Result<()> {
-        let has_custom = {
+        let (has_custom, pid, dir) = {
             let guard = self.inner.lock().await;
-            guard.plugins.get(id).and_then(|p| p.restart_cmd.clone())
+            match guard.plugins.get(id) {
+                Some(p) => (p.restart_cmd.clone(), p.effective_pid(), p.dir.clone()),
+                None => return Ok(()),
+            }
         };
         if let Some(cmd) = has_custom {
-            let dir = {
-                let guard = self.inner.lock().await;
-                guard.plugins.get(id).map(|p| p.dir.clone()).unwrap_or_default()
-            };
-            let _ = spawn_shell_detached(&cmd, &dir);
+            // 自定义 restart：脚本负责停旧起新，并把新 PID 写到 stdout 最后一行回传。
+            // 同时注入 PLUGIN_PID（旧 PID）与 MLBOT_SOCKET 供脚本使用。
+            match run_script_capture(&cmd, &dir, pid, &self.mlbot_socket).await {
+                Ok(out) => {
+                    if let Some(new_pid) = parse_reported_pid(&out) {
+                        let mut guard = self.inner.lock().await;
+                        if let Some(rp) = guard.plugins.get_mut(id) {
+                            // 新进程由脚本自行拉起，不再由我们持有 Child 句柄
+                            rp.child = None;
+                            rp.pid = Some(new_pid);
+                        }
+                        tracing::info!("插件 {} 重启完成，新 PID={}", id, new_pid);
+                    } else {
+                        tracing::warn!(
+                            "插件 {} 的 restart 命令未回传有效 PID，后续 stop/reload 可能无法定位进程",
+                            id
+                        );
+                    }
+                }
+                Err(err) => tracing::error!("插件 {} restart 命令执行失败: {}", id, err),
+            }
         } else {
             // 缺省：先停再交由上层重建
             self.stop_one(id).await.ok();
@@ -177,16 +210,76 @@ fn shell() -> &'static str {
     if cfg!(windows) { "cmd" } else { "sh" }
 }
 
-fn spawn_shell_detached(cmd: &str, pdir: &std::path::Path) -> anyhow::Result<()> {
+fn spawn_shell_detached(
+    cmd: &str,
+    pdir: &std::path::Path,
+    plugin_pid: Option<u32>,
+    mlbot_socket: &str,
+) -> anyhow::Result<()> {
     let mut c = Command::new(shell());
     if cfg!(windows) {
         c.arg("/C").arg(cmd);
     } else {
         c.arg("-c").arg(cmd);
     }
-    c.current_dir(pdir).stdin(Stdio::null());
+    c.current_dir(pdir)
+        .stdin(Stdio::null())
+        .env("MLBOT_SOCKET", mlbot_socket);
+    if let Some(p) = plugin_pid {
+        c.env("PLUGIN_PID", p.to_string());
+    }
     c.spawn()?;
     Ok(())
+}
+
+/// 运行脚本并捕获 stdout（用于自定义 restart 读回新 PID）。
+/// 注入 PLUGIN_PID（旧 PID）与 MLBOT_SOCKET，cwd 设为插件目录。
+async fn run_script_capture(
+    cmd: &str,
+    pdir: &std::path::Path,
+    plugin_pid: Option<u32>,
+    mlbot_socket: &str,
+) -> anyhow::Result<String> {
+    let mut c = Command::new(shell());
+    if cfg!(windows) {
+        c.arg("/C").arg(cmd);
+    } else {
+        c.arg("-c").arg(cmd);
+    }
+    c.current_dir(pdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .env("MLBOT_SOCKET", mlbot_socket);
+    if let Some(p) = plugin_pid {
+        c.env("PLUGIN_PID", p.to_string());
+    }
+    let mut child = c.spawn()?;
+    let out = if let Some(mut so) = child.stdout.take() {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let _ = so.read_to_end(&mut buf).await;
+        String::from_utf8_lossy(&buf).into_owned()
+    } else {
+        String::new()
+    };
+    let _ = child.wait().await;
+    Ok(out)
+}
+
+/// 从脚本输出里解析回传的 PID：取最后一个非空行，需为纯数字。
+fn parse_reported_pid(out: &str) -> Option<u32> {
+    let mut last: Option<u32> = None;
+    for line in out.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Ok(p) = t.parse::<u32>() {
+            last = Some(p);
+        }
+    }
+    last
 }
 
 async fn wait_timeout(mut child: Child, secs: u64) -> anyhow::Result<()> {
