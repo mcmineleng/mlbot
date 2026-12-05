@@ -12,6 +12,10 @@ use tokio::sync::Mutex;
 
 use crate::config::{self, Manifest, PluginEntry};
 
+/// start 脚本判定宽限期（毫秒）：脚本在该时间内退出视为「拉起孤儿守护后退出」模式，
+/// 超时仍在运行视为「exec/前台守护」模式。
+const START_PID_GRACE_MS: u64 = 500;
+
 #[derive(Debug)]
 pub struct RunningPlugin {
     pub id: String,
@@ -96,9 +100,11 @@ impl PluginManager {
         };
 
         if let Some(start) = run.start.clone() {
-            let child = self.spawn_shell(&start, &pdir)?;
-            rp.pid = child.id();
-            rp.child = Some(child);
+            // start 也支持回写 PID：脚本 exec/前台跑守护进程则不回写（我们持有 Child）；
+            // 若脚本拉起后台孤儿守护进程，把新 PID 打印到 stdout 末行后自行退出，我们读回。
+            let (child, pid) = self.spawn_start(&start, &pdir).await?;
+            rp.child = child;
+            rp.pid = pid;
         } else {
             // 没有 start：尝试直接 exec 目录内的同名可执行
             let candidate = pdir.join(&e.id);
@@ -116,15 +122,85 @@ impl PluginManager {
         Ok(())
     }
 
-    fn spawn_shell(&self, start: &str, pdir: &std::path::Path) -> anyhow::Result<Child> {
+    /// 启动 start 脚本，区分两种写法：
+    /// 1) 脚本 exec/前台运行守护进程：脚本不退出，我们持有 Child，PID 取 child.id()（无需回写）。
+    /// 2) 脚本拉起后台孤儿守护进程、把新 PID 打印到 stdout 首行后退出：我们读回该 PID，
+    ///    不持有 Child（守护进程已脱离）。
+    /// 判定方式：在 START_PID_GRACE 宽限期内轮询脚本是否退出；退出则按 (2) 读回 stdout，
+    /// 超时仍在跑则按 (1) 持有 Child。
+    async fn spawn_start(
+        &self,
+        start: &str,
+        pdir: &std::path::Path,
+    ) -> anyhow::Result<(Option<Child>, Option<u32>)> {
         let mut cmd = Command::new(&self.shell);
         if cfg!(windows) {
             cmd.arg("/C").arg(start);
         } else {
             cmd.arg("-c").arg(start);
         }
-        self.setup_cmd(&mut cmd, pdir);
-        Ok(cmd.spawn()?)
+        cmd.current_dir(pdir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .env("MLBOT_SOCKET", &self.mlbot_socket);
+        let mut child = cmd.spawn()?;
+
+        let stdout = child.stdout.take();
+        // 后台读 stdout 的任务：读到首个纯数字行即视为回传的 PID 并停止。
+        let reader = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut pid: Option<u32> = None;
+            if let Some(so) = stdout {
+                let mut br = BufReader::new(so);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match br.read_line(&mut line).await {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if let Ok(p) = line.trim().parse::<u32>() {
+                                pid = Some(p);
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            pid
+        });
+
+        // 宽限期内轮询：脚本退出 -> 模式(2)；超时仍在跑 -> 模式(1)
+        let deadline = tokio::time::Instant::now()
+            + tokio::time::Duration::from_millis(START_PID_GRACE_MS);
+        let mut exited = false;
+        loop {
+            if let Ok(Some(_status)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        }
+
+        if exited {
+            let reported = reader.await.unwrap_or(None);
+            if let Some(p) = reported {
+                Ok((None, Some(p)))
+            } else {
+                tracing::warn!(
+                    "插件 start 命令已退出但未回传 PID，无法定位插件进程（如需请在脚本末尾 echo 守护进程 PID）"
+                );
+                Ok((None, None))
+            }
+        } else {
+            // 仍在运行：exec/前台守护进程，持有 Child
+            let pid = child.id();
+            Ok((Some(child), pid))
+        }
     }
 
     fn setup_cmd(&self, cmd: &mut Command, pdir: &std::path::Path) {
