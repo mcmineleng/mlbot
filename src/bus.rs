@@ -37,7 +37,7 @@ struct Inner {
     pending: DashMap<String, oneshot::Sender<Envelope>>,
     /// WS 连接：conn id -> 该连接的回复通道（插件 -> 客户端）
     ws_conns: DashMap<String, mpsc::Sender<Envelope>>,
-    /// 适配器（OB12）action 发送端：echo, action 帧
+    /// 适配器（OB11）action 发送端：echo, action 帧
     action_tx: tokio::sync::Mutex<Option<mpsc::Sender<(String, serde_json::Value)>>>,
 }
 
@@ -188,7 +188,7 @@ impl Bus {
         self.inner.commands.iter().map(|e| (e.key().clone(), e.value().clone())).collect()
     }
 
-    /// 广播 OneBot v12 事件给所有声明 event 能力的插件。
+    /// 广播 OneBot v11 事件给所有声明 event 能力的插件。
     pub async fn broadcast_event(&self, env: crate::proto::EventDeliver) {
         let targets: Vec<String> = self
             .inner
@@ -210,9 +210,9 @@ impl Bus {
     /// 把插件/主程序发出的 action 路由到适配器插件。
     /// 指定 platform 则发给对应 adapter；否则发给任一 adapter，或广播给所有客户端兜底。
     pub async fn emit_action(&self, env: crate::proto::ActionCall) {
-        // 优先走 OneBot v12 反向 WS 适配器连接（walle-core 类型）
+        // 优先走已连接适配器连接的 action 发送通道（由 ob11 模块注册）
         if let Some(tx) = self.inner.action_tx.lock().await.as_ref() {
-            let (echo, frame) = crate::ob12::build_action(&env);
+            let (echo, frame) = crate::ob11::build_action(&env);
             if tx.send((echo, frame)).await.is_ok() {
                 return;
             }

@@ -31,10 +31,12 @@ async fn main() -> anyhow::Result<()> {
                             .or_else(|| v.pointer("/payload/message").and_then(|m| m[0].pointer("/data/text")).and_then(|t| t.as_str()))
                             .unwrap_or("");
                         if txt.trim().starts_with("/texttest") {
-                            let p = v.pointer("/payload/detail").cloned().unwrap_or_default();
-                            let mut pr = p.as_object().cloned().unwrap_or_default();
-                            pr.insert("message".into(), serde_json::json!([{"type":"text","data":{"text":"测试"}}]));
-                            let out = serde_json::json!({"type":"action","id":"1","action":"send_message","params":pr});
+                            let mut pr = serde_json::Map::new();
+                            pr.insert("message_type".into(), v.pointer("/payload/message_type").cloned().unwrap_or(serde_json::json!("private")));
+                            if let Some(g) = v.pointer("/payload/group_id") { pr.insert("group_id".into(), g.clone()); }
+                            if let Some(u) = v.pointer("/payload/user_id") { pr.insert("user_id".into(), u.clone()); }
+                            pr.insert("message".into(), serde_json::json!("测试"));
+                            let out = serde_json::json!({"type":"action","id":"1","action":"send_msg","params":pr});
                             let _ = w.write_all(format!("{out}\n").as_bytes()).await;
                         }
                     }
@@ -65,7 +67,7 @@ async fn interactive(mut s: UnixStream, _t: String) -> anyhow::Result<()> {
         let t = line.trim().to_string();
         line.clear();
         if t.starts_with("chat") {
-            // 构造一个 OneBot v12 消息事件，注入主程序回调 /texttest
+            // 构造一个 OB11 消息事件，注入主程序回调 /texttest
             let mut gid = "0".to_string();
             let mut uid = "0".to_string();
             let mut text = String::new();

@@ -52,7 +52,7 @@ pub struct AdapterSpec {
     pub role: AdapterRole,
     pub uri_full: String,
     pub ep: SchemeEndpoint,
-    /// OB12 鉴权 token。server(反向)：校验对端 Authorization；client(正向)：握手自带。
+    /// OB11 鉴权 token。server(反向)：校验对端 Authorization；client(正向)：握手自带。
     pub token: Option<String>,
 }
 

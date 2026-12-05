@@ -1,4 +1,4 @@
-//! 示例适配器：把 stdin 交互输入转成 OneBot v12 消息事件，通过反向 WS
+//! 示例适配器：把 stdin 交互输入转成 OneBot v11 消息事件，通过反向 WS
 //! （ws://127.0.0.1:3001，对应 connect.adapter.uri）连入 mlbot 主程序。
 //! 用法：chat gid=100 uid=1 /texttest
 
@@ -9,11 +9,6 @@ use tokio_tungstenite::tungstenite::Message;
 async fn main() -> anyhow::Result<()> {
     let url = std::env::var("MLBOT_ADAPTER_URL").unwrap_or_else(|_| "ws://127.0.0.1:3001".into());
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await?;
-    // OB12 握手
-    ws.send(Message::Text(
-        r#"{"meta":{"impl":"mlbot-simple-adapter","version":"0.1.0"},"params":{}}"#.into(),
-    ))
-    .await?;
     println!("已连接 {url}。输入：chat gid=100 uid=1 /texttest");
 
     let (mut tx, mut rx) = ws.split();
@@ -38,10 +33,10 @@ async fn main() -> anyhow::Result<()> {
                 else { text = part.to_string(); }
             }
             let msg = serde_json::json!({
-                "id": uuid(), "type": "message", "detail_type": "group",
-                "group_id": gid, "user_id": uid,
+                "post_type": "message", "message_type": "group", "sub_type": "normal",
+                "message_id": uuid(), "group_id": gid, "user_id": uid,
                 "message": [{"type":"text","data":{"text": text}}],
-                "detail": {"platform":"simple","group_id": gid, "user_id": uid}
+                "raw_message": text, "sender": {"user_id": uid}
             });
             tx.send(Message::Text(msg.to_string())).await?;
         }

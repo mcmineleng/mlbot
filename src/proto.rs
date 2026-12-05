@@ -112,9 +112,9 @@ pub struct WsClose {
     pub code: Option<u16>,
 }
 
-// ---- 事件投递与动作调用（一切皆 OneBot v12） ----
+// ---- 事件投递与动作调用（一切皆 OneBot v11（OB11）） ----
 
-/// 主程序 -> 插件：投递 OneBot v12 事件（payload 为原样 OneBot v12 event JSON）。
+/// 主程序 -> 插件：投递 OneBot v11 事件（payload 为原样 OB11 event JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventDeliver {
     pub r#type: String, // event
@@ -124,7 +124,7 @@ pub struct EventDeliver {
     pub payload: serde_json::Value,
 }
 
-/// 插件 -> 主程序：调用 OneBot v12 动作。
+/// 插件 -> 主程序：调用 OneBot v11 动作。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionCall {
     pub r#type: String, // action

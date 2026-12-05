@@ -1,5 +1,5 @@
 //! mlbot 主进程：读配置 -> 监听万能 socket / HTTP -> 启动插件 -> 等退出。
-//! 一切皆 OneBot v12；适配器、插件均为独立进程，通过 MLBOT_SOCKET 注册通信。
+//! 一切皆 OneBot v11（OB11）；适配器、插件均为独立进程，通过 MLBOT_SOCKET 注册通信。
 
 mod bus;
 mod codec;
@@ -7,7 +7,7 @@ mod config;
 mod dispatch;
 mod http;
 mod net;
-mod ob12;
+mod ob11;
 mod plugin;
 mod proto;
 mod server;
@@ -79,13 +79,13 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // OneBot v12 适配器：type=server 反向 WS（监听，可被多适配器连入）；
+    // OneBot v11 适配器：type=server 反向 WS（监听，可被多适配器连入）；
     // type=client 正向 WS（主动连出）。uri 必须含应用层协议头，日志打完整 uri。
     for spec in &cfg.adapter {
         let bus = bus.clone();
         let spec = spec.clone();
         tokio::spawn(async move {
-            if let Err(e) = ob12::run_adapter(bus, &spec).await {
+            if let Err(e) = ob11::run_adapter(bus, &spec).await {
                 tracing::error!("适配器 {} {} 失败: {}",
                     if spec.role == config::AdapterRole::Server { "反向WS" } else { "正向WS" },
                     spec.uri_full, e);

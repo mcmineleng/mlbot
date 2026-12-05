@@ -1,4 +1,4 @@
-//! 指令分发：从 OneBot v12 消息事件里提取纯文本，识别前缀指令。
+//! 指令分发：从 OneBot v11（OB11）消息事件里提取纯文本，识别前缀指令。
 //! 内置 /id（返回 UID/GID）、/help（列出指令）；其余指令若被插件注册则转发给插件。
 
 use serde_json::Value;
@@ -6,9 +6,9 @@ use serde_json::Value;
 use crate::bus::Bus;
 use crate::proto::{ActionCall, Envelope, EventDeliver};
 
-/// 从 OB12 事件里尽力提取消息段中的纯文本（message 可能是 string 或 segment 数组）。
+/// 从 OB11 事件里尽力提取消息段中的纯文本（message 可能是 string 或 segment 数组）。
 pub fn extract_text(payload: &Value) -> String {
-    let msg = payload.get("message").or_else(|| payload.pointer("/detail/message"));
+    let msg = payload.get("message");
     match msg {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(arr)) => arr
@@ -26,16 +26,10 @@ pub fn extract_text(payload: &Value) -> String {
     }
 }
 
-/// 从事件里取 user_id / group_id（OB12：detail 里或顶层）。
+/// 从事件里取 user_id / group_id（OB11：顶层字段）。
 fn ids_of(payload: &Value) -> (Option<String>, Option<String>) {
-    let uid = payload
-        .pointer("/detail/user_id")
-        .or_else(|| payload.get("user_id"))
-        .or_else(|| payload.pointer("/detail/sub_id"));
-    let gid = payload
-        .pointer("/detail/group_id")
-        .or_else(|| payload.get("group_id"))
-        .or_else(|| payload.pointer("/detail/guild_id"));
+    let uid = payload.get("user_id");
+    let gid = payload.get("group_id");
     (
         uid.and_then(|v| v.as_str().map(|s| s.to_string())).or_else(|| uid.and_then(|v| v.as_i64().map(|n| n.to_string()))),
         gid.and_then(|v| v.as_str().map(|s| s.to_string())).or_else(|| gid.and_then(|v| v.as_i64().map(|n| n.to_string()))),
@@ -45,7 +39,7 @@ fn ids_of(payload: &Value) -> (Option<String>, Option<String>) {
 /// 处理一条事件：命中内置指令则直接回 action；命中插件指令则转发；否则忽略。
 pub async fn dispatch(bus: &Bus, prefix: &str, ev: &EventDeliver) {
     // 只处理消息类事件
-    let typ = ev.payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let typ = ev.payload.get("post_type").and_then(|v| v.as_str()).unwrap_or("");
     if typ != "message" {
         return;
     }
@@ -90,18 +84,15 @@ pub async fn dispatch(bus: &Bus, prefix: &str, ev: &EventDeliver) {
     }
 }
 
-/// 构造一个 send_message action 的 params（OB12 v12 通用形态）。
+/// 构造 send_msg action 的 params（OB11：message_type/group_id/user_id）。
 fn build_target(payload: &Value) -> Value {
-    let detail = payload.get("detail").cloned().unwrap_or(Value::Null);
-    let detail_type = detail.get("detail_type").cloned()
-        .or_else(|| payload.get("detail_type").cloned())
-        .unwrap_or(Value::String("private".into()));
+    let mt = payload.get("message_type").and_then(|m| m.as_str()).unwrap_or("private");
     let mut m = serde_json::Map::new();
-    m.insert("detail_type".into(), detail_type);
-    if let Some(gid) = detail.pointer("/group_id").or_else(|| payload.get("group_id")) {
+    m.insert("message_type".into(), Value::String(mt.into()));
+    if let Some(gid) = payload.get("group_id") {
         m.insert("group_id".into(), gid.clone());
     }
-    if let Some(uid) = detail.pointer("/user_id").or_else(|| payload.get("user_id")) {
+    if let Some(uid) = payload.get("user_id") {
         m.insert("user_id".into(), uid.clone());
     }
     Value::Object(m)
@@ -116,7 +107,7 @@ async fn send_text(bus: &Bus, target: &Value, text: &str) {
     let action = ActionCall {
         r#type: "action".into(),
         id: Envelope::new_id(),
-        action: "send_message".into(),
+        action: "send_msg".into(),
         params: Value::Object(params),
         platform: None,
     };
