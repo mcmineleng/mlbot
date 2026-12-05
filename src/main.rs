@@ -85,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
         let bus = bus.clone();
         let spec = spec.clone();
         tokio::spawn(async move {
-            if let Err(e) = ob11::run_adapter(bus, &spec).await {
+            if let Err(e) = ob11::run_adapter(bus.into(), &spec).await {
                 tracing::error!("适配器 {} {} 失败: {}",
                     if spec.role == config::AdapterRole::Server { "反向WS" } else { "正向WS" },
                     spec.uri_full, e);

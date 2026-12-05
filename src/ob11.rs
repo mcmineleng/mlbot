@@ -45,7 +45,7 @@ pub async fn run_adapter(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()
 // ---------------- 反向 WS（server）：我们监听 ----------------
 
 async fn run_reverse_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()> {
-    match &spec.ep {
+    match &spec.ep.ep {
         Endpoint::Tcp { host, port } => {
             let addr = format!("{host}:{port}");
             let l = tokio::net::TcpListener::bind(&addr).await?;
@@ -91,7 +91,7 @@ async fn accept_loop(
                     tracing::warn!("适配器鉴权失败 {peer}: {msg}");
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
-                        .body(Some(format!("{msg}\n").into_bytes()))
+                        .body(Some(format!("{msg}\n")))
                         .unwrap());
                 }
                 tracing::info!("适配器握手通过 {peer}");
@@ -128,7 +128,7 @@ async fn accept_unix_loop(
                     tracing::warn!("适配器鉴权失败 uds: {msg}");
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
-                        .body(Some(format!("{msg}\n").into_bytes()))
+                        .body(Some(format!("{msg}\n")))
                         .unwrap());
                 }
                 tracing::info!("适配器握手通过 uds");
@@ -173,10 +173,11 @@ fn fd_stream(fd: i32) -> anyhow::Result<std::os::unix::net::UnixStream> {
 }
 
 /// OB11 鉴权：token 为空放行；否则要求 Authorization: Bearer <token> 或 ?access_token=<token>。
-fn verify_token(req: &Request<()>, token: &str) -> Result<(), String> {
-    if token.is_empty() {
-        return Ok(());
-    }
+fn verify_token(req: &Request<()>, token: &Option<String>) -> Result<(), String> {
+    let token = match token.as_deref() {
+        Some(t) if !t.is_empty() => t,
+        _ => return Ok(()),
+    };
     let ok_header = req
         .headers()
         .get("authorization")
@@ -210,12 +211,12 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
     let token = spec.token.clone();
     let build_req = |url: String| -> anyhow::Result<Request<()>> {
         let mut req = url.clone().into_client_request()?;
-        if !token.is_empty() {
-            if let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}")) {
+        if let Some(t) = token.as_deref().filter(|s| !s.is_empty()) {
+            if let Ok(v) = HeaderValue::from_str(&format!("Bearer {t}")) {
                 req.headers_mut().insert("authorization", v);
             }
             let mut uri = req.uri().clone();
-            let q = format!("access_token={token}");
+            let q = format!("access_token={t}");
             let new_uri = match uri.query() {
                 Some(old) if !old.is_empty() => format!("{old}&{q}"),
                 _ => q,
@@ -231,29 +232,38 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
     };
 
     loop {
-        let connect_res = match &spec.ep {
+        // 每个传输分支自行完成握手并进入 conn_loop，避免不同 ws 类型在 match 中汇合
+        let res = match &spec.ep.ep {
             Endpoint::Tcp { host, port } => {
                 let url = format!("ws://{host}:{port}");
                 tracing::info!("OneBot v11 正向 WS 连接 {}", spec.uri_full);
                 let req = build_req(url)?;
-                tokio_tungstenite::connect_async(req).await.map(|(ws, _)| ws)
+                match tokio_tungstenite::connect_async(req).await {
+                    Ok((ws, _)) => conn_loop(bus.clone(), ws, spec.clone()).await,
+                    Err(e) => Err(e.into()),
+                }
             }
             #[cfg(unix)]
             Endpoint::Unix { path } => {
                 tracing::info!("OneBot v11 正向 WS 连接 {}", spec.uri_full);
                 let path = path.clone();
                 let req = build_req("ws://localhost/".into())?;
-                let (s, _) = UnixStream::connect(&path).await?;
-                tokio_tungstenite::client_async(req, s).await.map(|(ws, _)| ws)
+                let s = UnixStream::connect(&path).await?;
+                match tokio_tungstenite::client_async(req, s).await {
+                    Ok((ws, _)) => conn_loop(bus.clone(), ws, spec.clone()).await,
+                    Err(e) => Err(e.into()),
+                }
             }
             #[cfg(unix)]
             Endpoint::Fd { fd } => {
                 tracing::info!("OneBot v11 正向 WS 连接 fd:{} ({})", fd, spec.uri_full);
-                use tokio::net::UnixStream as US;
                 let stds = fd_stream(*fd)?;
-                let s = US::from_std(stds)?;
+                let s = UnixStream::from_std(stds)?;
                 let req = build_req("ws://localhost/".into())?;
-                tokio_tungstenite::client_async(req, s).await.map(|(ws, _)| ws)
+                match tokio_tungstenite::client_async(req, s).await {
+                    Ok((ws, _)) => conn_loop(bus.clone(), ws, spec.clone()).await,
+                    Err(e) => Err(e.into()),
+                }
             }
             #[cfg(not(unix))]
             Endpoint::Unix { .. } | Endpoint::Fd { .. } => {
@@ -261,13 +271,8 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
             }
         };
 
-        match connect_res {
-            Ok(ws) => {
-                if let Err(e) = conn_loop::<Ws>(bus.clone(), ws, spec.clone()).await {
-                    tracing::warn!("正向 WS 连接结束: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("正向 WS 连接失败: {e}"),
+        if let Err(e) = res {
+            tracing::warn!("正向 WS 连接结束: {e}");
         }
         tracing::info!("2s 后重连 {}", spec.uri_full);
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -282,7 +287,9 @@ async fn conn_loop<S>(bus: Arc<Bus>, ws: S, spec: AdapterSpec) -> anyhow::Result
 where
     S: futures_util::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, WsErr>>
         + futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error = WsErr>
-        + Unpin,
+        + Unpin
+        + Send
+        + 'static,
     <S as futures_util::Sink<tokio_tungstenite::tungstenite::Message>>::Error: std::fmt::Display,
 {
     let (mut sink, mut stream) = ws.split();
@@ -372,8 +379,8 @@ async fn handle_frame(bus: &Bus, text: &str) {
         if post == "message" {
             bus.broadcast_event(crate::proto::EventDeliver {
                 r#type: "event".into(),
-                id: uuid(),
-                platform: Some("ob11".into()),
+                id: Some(uuid()),
+                platform: "ob11".into(),
                 payload: v,
             })
             .await;
@@ -396,7 +403,6 @@ pub fn build_action(call: &ActionCall) -> (String, Value) {
 
 /// 把内部动作映射成 OB11 标准动作。
 fn to_ob11_action(action: &str, params: &Value) -> (String, Value) {
-    let p = params.as_object();
     match action {
         "send_message" | "send_msg" => {
             let mut pr = params.clone();

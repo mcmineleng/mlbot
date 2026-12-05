@@ -150,7 +150,6 @@ impl PluginManager {
         // 孤儿 daemon -> 脚本自行拉后台进程并 echo $! 回写，走下面 stdout 读取分支。
         #[cfg(unix)]
         unsafe {
-            use std::os::unix::process::CommandExt;
             cmd.pre_exec(|| {
                 let pid = libc::getpid();
                 let val = std::ffi::CString::new(pid.to_string())

@@ -10,7 +10,7 @@ use crate::http::AppState;
 use crate::proto::{Envelope, WsClose, WsFrame, WsOpen};
 
 /// 代理一条 WS 连接：客户端帧 -> 插件；插件帧 -> 客户端。
-pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: String, mut sock: WebSocket) {
+pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: String, sock: WebSocket) {
     let id = Envelope::new_id();
     // 插件 -> 主 的 ws 帧经 mpsc 送达；这里用一个简易通道注册到 bus
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Envelope>(64);
