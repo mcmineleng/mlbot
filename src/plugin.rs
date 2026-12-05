@@ -144,6 +144,21 @@ impl PluginManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .env("MLBOT_SOCKET", &self.mlbot_socket);
+        // start 的 shell 自身 PID 就是插件 PID：fork 之后、exec 之前拿到 getpid()，
+        // setenv 进 PLUGIN_PID，随后 exec 时该变量随之保留。
+        // `exec ./daemon` -> daemon 继承同一 PID，脚本读 $PLUGIN_PID 即自身，无需回写；
+        // 孤儿 daemon -> 脚本自行拉后台进程并 echo $! 回写，走下面 stdout 读取分支。
+        #[cfg(unix)]
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                let pid = libc::getpid();
+                let val = std::ffi::CString::new(pid.to_string())
+                    .map_err(|_| std::io::Error::other("PLUGIN_PID 含 NUL"))?;
+                libc::setenv(b"PLUGIN_PID\0".as_ptr() as *const _, val.as_ptr(), 1);
+                Ok(())
+            });
+        }
         let mut child = cmd.spawn()?;
 
         let stdout = child.stdout.take();
@@ -159,10 +174,12 @@ impl PluginManager {
                     match br.read_line(&mut line).await {
                         Ok(0) => break,
                         Ok(_) => {
-                            if let Ok(p) = line.trim().parse::<u32>() {
-                                pid = Some(p);
+                            // 未回写 PID 前先当作插件正常输出转发，避免吞掉 daemon 的 stdout
+                            if line.trim().parse::<u32>().is_ok() {
+                                pid = Some(line.trim().parse::<u32>().unwrap());
                                 break;
                             }
+                            eprint!("{}", line);
                         }
                         Err(_) => break,
                     }
