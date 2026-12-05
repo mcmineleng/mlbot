@@ -6,7 +6,6 @@ use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use base64::Engine as _;
 
-use crate::bus::Bus;
 use crate::http::AppState;
 use crate::proto::{Envelope, WsClose, WsFrame, WsOpen};
 
@@ -29,9 +28,10 @@ pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: S
         )
         .await;
 
+    // 拆成 sink(写)/stream(读)，两个任务各持一半，避免 move 冲突
+    let (mut ws_sink, mut ws_stream) = sock.split();
+
     // 客户端 -> 插件
-    let bus_up = st.bus.clone();
-    let id_up = id.clone();
     let mut send_task = tokio::spawn(async move {
         while let Some(env) = rx.recv().await {
             match env {
@@ -43,12 +43,12 @@ pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: S
                     } else {
                         continue;
                     };
-                    if sock.send(msg).await.is_err() {
+                    if ws_sink.send(msg).await.is_err() {
                         break;
                     }
                 }
                 Envelope::WsClose(c) => {
-                    let _ = sock
+                    let _ = ws_sink
                         .send(Message::Close(Some(axum::extract::ws::CloseFrame {
                             code: c.code.unwrap_or(1000).into(),
                             reason: "".into(),
@@ -62,9 +62,10 @@ pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: S
     });
 
     // 插件 -> 客户端
+    let bus_up = st.bus.clone();
     let id_down = id.clone();
     let mut recv_task = tokio::spawn(async move {
-        while let Some(Ok(msg)) = sock.next().await {
+        while let Some(Ok(msg)) = ws_stream.next().await {
             match msg {
                 Message::Text(t) => {
                     let _ = bus_up

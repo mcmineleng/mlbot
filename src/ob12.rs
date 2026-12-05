@@ -104,10 +104,10 @@ async fn accept_unix_loop(l: UnixListener, bus: Bus) -> anyhow::Result<()> {
 async fn conn_loop<S>(ws: S, bus: Bus)
 where
     S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + SinkExt<Message>
+        + futures_util::Sink<Message>
         + Send
         + 'static,
-    <S as SinkExt<Message>>::Error: std::fmt::Display,
+    <S as futures_util::Sink<Message>>::Error: std::fmt::Display,
 {
     let (sink, mut stream) = ws.split();
     // 单写者：只有 writer 任务持有 sink；reader 需要发帧时经 out 通道转交给 writer。
