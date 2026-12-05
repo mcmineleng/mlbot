@@ -1,9 +1,11 @@
-//! OneBot v12 应用端：mlbot 作为 WS **服务端**（反向 WS），适配器作为实现端主动连入。
+//! OneBot v12 应用端。两种身份（由 [[connect.adapter]].type 决定）：
+//!   * type = "server" —— 反向 WS：mlbot 作为 WS **服务端**监听，适配器(实现端)主动连入。
+//!     同一监听入口可被多个适配器同时连接，连接身份由握手 meta::connect 的 impl/version 判定。
+//!   * type = "client" —— 正向 WS：mlbot 作为 OneBot **客户端**主动连到适配器(实现端)。
 //! 协议结构用现成库 walle-core 的 Event/Action/Resp 类型序列化（不手写报文结构）；
-//! 传输层用 tokio-tungstenite —— walle-core 自带的反向 WS 服务端只支持 TCP 监听，
-//! 而我们需要兼容 tcp / unix / fd 三种 connect.adapter.uri 写法，故传输自行监听。
+//! 传输层用 tokio-tungstenite：反向自行监听(兼容 tcp/unix/fd)，正向自行 dial。
 //!
-//! 握手：适配器连入后首帧发 OB12 `meta::connect`（params 含 impl/version），此处回 OK。
+//! 握手：适配器连入/连上后首帧发 OB12 `meta::connect`（params 含 impl/version），此处回 OK。
 //! 事件：适配器 -> 这里 -> bus.broadcast_event（EventDeliver），dispatch 处理 /id /help。
 //! 动作：插件 Action / 内置指令 -> bus.emit_action -> 这里以 OB12 action 帧发给适配器。
 
@@ -11,13 +13,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{client_async, connect_async};
 use walle_core::event::Event;
 
 use crate::bus::Bus;
-use crate::config::{Endpoint, SchemeEndpoint};
+use crate::config::{AdapterRole, AdapterSpec, Endpoint};
 use crate::proto::{ActionCall, ActionResponse, Envelope, EventDeliver};
 
 static SEQ: AtomicI64 = AtomicI64::new(0);
@@ -25,12 +28,21 @@ fn next_echo() -> String {
     format!("mlb{}", SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
-pub async fn run_reverse_ws(bus: Bus, se: &SchemeEndpoint) -> anyhow::Result<()> {
+/// 按适配器规格分发：server 走反向监听，client 走正向连接。
+pub async fn run_adapter(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> {
+    match spec.role {
+        AdapterRole::Server => run_reverse_ws(bus, spec).await,
+        AdapterRole::Client => run_forward_ws(bus, spec).await,
+    }
+}
+
+pub async fn run_reverse_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> {
+    let se = &spec.ep;
     match &se.ep {
         Endpoint::Tcp { host, port } => {
             let l = TcpListener::bind((host.as_str(), *port)).await?;
-            tracing::info!("OneBot v12 反向 WS 监听 tcp://{}:{}", host, port);
-            accept_loop(l, bus).await?;
+            tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
+            accept_loop(l, bus, spec.uri_full.clone()).await?;
         }
         #[cfg(unix)]
         Endpoint::Fd { fd } => {
@@ -38,8 +50,8 @@ pub async fn run_reverse_ws(bus: Bus, se: &SchemeEndpoint) -> anyhow::Result<()>
             let std_l = unsafe { std::net::TcpListener::from_raw_fd(*fd) };
             std_l.set_nonblocking(true)?;
             let l = TcpListener::from_std(std_l)?;
-            tracing::info!("OneBot v12 反向 WS 监听 fd:{}", fd);
-            accept_loop(l, bus).await?;
+            tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
+            accept_loop(l, bus, spec.uri_full.clone()).await?;
         }
         Endpoint::Unix { path } => {
             #[cfg(unix)]
@@ -48,8 +60,8 @@ pub async fn run_reverse_ws(bus: Bus, se: &SchemeEndpoint) -> anyhow::Result<()>
                     let _ = std::fs::remove_file(path);
                 }
                 let l = UnixListener::bind(path)?;
-                tracing::info!("OneBot v12 反向 WS 监听 unix:{}", path);
-                accept_unix_loop(l, bus).await?;
+                tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
+                accept_unix_loop(l, bus, spec.uri_full.clone()).await?;
             }
             #[cfg(windows)]
             {
@@ -63,45 +75,98 @@ pub async fn run_reverse_ws(bus: Bus, se: &SchemeEndpoint) -> anyhow::Result<()>
     Ok(())
 }
 
-async fn accept_loop(l: TcpListener, bus: Bus) -> anyhow::Result<()> {
+/// 正向 WS：mlbot 作为客户端主动连到适配器。tcp 直接 connect_async；
+/// unix 先连 UnixStream 再 client_async；fd 仅 Unix，从继承 fd 造 UnixStream。
+pub async fn run_forward_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> {
+    let se = &spec.ep;
+    let url = ws_url_for_display(se);
+    match &se.ep {
+        Endpoint::Tcp { host, port } => {
+            let endpoint = format!("ws://{}:{}", host, port);
+            tracing::info!("OneBot v12 正向 WS 连接 {}", spec.uri_full);
+            let (ws, _) = connect_async(&endpoint).await
+                .map_err(|e| anyhow::anyhow!("正向 WS 连接 {} 失败: {}", endpoint, e))?;
+            conn_loop(ws, bus, url).await;
+        }
+        #[cfg(unix)]
+        Endpoint::Unix { path } => {
+            let stream = UnixStream::connect(path).await
+                .map_err(|e| anyhow::anyhow!("正向 WS 连接 UDS {} 失败: {}", path, e))?;
+            let (ws, _) = client_async("ws://localhost/", stream).await
+                .map_err(|e| anyhow::anyhow!("正向 WS UDS 握手失败: {}", e))?;
+            tracing::info!("OneBot v12 正向 WS 连接 {}", spec.uri_full);
+            conn_loop(ws, bus, url).await;
+        }
+        #[cfg(unix)]
+        Endpoint::Fd { fd } => {
+            use std::os::unix::io::FromRawFd;
+            let std_stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(*fd) };
+            std_stream.set_nonblocking(true)?;
+            let stream = UnixStream::from_std(std_stream)?;
+            let (ws, _) = client_async("ws://localhost/", stream).await
+                .map_err(|e| anyhow::anyhow!("正向 WS fd 握手失败: {}", e))?;
+            tracing::info!("OneBot v12 正向 WS 连接 fd:{} ({})", fd, spec.uri_full);
+            conn_loop(ws, bus, url).await;
+        }
+        #[cfg(windows)]
+        Endpoint::Fd { .. } => unreachable!("fd 端点在 Windows 编译期已移除"),
+        #[cfg(windows)]
+        Endpoint::Unix { .. } => anyhow::bail!("Windows 下 OneBot v12 正向 WS 暂仅支持 TCP；具名 UDS 待接入"),
+    }
+    Ok(())
+}
+
+/// 展示用 ws url（连接身份日志）。
+fn ws_url_for_display(se: &crate::config::SchemeEndpoint) -> String {
+    match &se.ep {
+        Endpoint::Tcp { host, port } => format!("ws://{}:{}", host, port),
+        Endpoint::Unix { path } => format!("ws://unix:{}", path),
+        #[cfg(unix)]
+        Endpoint::Fd { fd } => format!("ws://unix:fd:{}", fd),
+    }
+}
+
+async fn accept_loop(l: TcpListener, bus: Bus, label: String) -> anyhow::Result<()> {
     loop {
         let (sock, peer) = l.accept().await?;
         let _ = sock.set_nodelay(true);
         let bus = bus.clone();
+        let label = label.clone();
         tokio::spawn(async move {
             let ws = match tokio_tungstenite::accept_async(sock).await {
                 Ok(w) => w,
                 Err(e) => {
-                    tracing::warn!("适配器 WS 握手失败 {}: {}", peer, e);
+                    tracing::warn!("适配器 WS 握手失败 {} ({}): {}", peer, label, e);
                     return;
                 }
             };
-            tracing::info!("适配器已连入: {}", peer);
-            conn_loop(ws, bus).await;
+            tracing::info!("适配器已连入: {} ({})", peer, label);
+            conn_loop(ws, bus, label).await;
         });
     }
 }
 
 #[cfg(unix)]
-async fn accept_unix_loop(l: UnixListener, bus: Bus) -> anyhow::Result<()> {
+async fn accept_unix_loop(l: UnixListener, bus: Bus, label: String) -> anyhow::Result<()> {
     loop {
         let (sock, _) = l.accept().await?;
         let bus = bus.clone();
+        let label = label.clone();
         tokio::spawn(async move {
             let ws = match tokio_tungstenite::accept_async(sock).await {
                 Ok(w) => w,
                 Err(e) => {
-                    tracing::warn!("适配器 UDS WS 握手失败: {}", e);
+                    tracing::warn!("适配器 UDS WS 握手失败 ({}): {}", label, e);
                     return;
                 }
             };
-            tracing::info!("适配器已连入（UDS）");
-            conn_loop(ws, bus).await;
+            tracing::info!("适配器已连入（UDS） ({})", label);
+            conn_loop(ws, bus, label).await;
         });
     }
 }
 
-async fn conn_loop<S>(ws: S, bus: Bus)
+async fn conn_loop<S>(ws: S, bus: Bus, label: String)
 where
     S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
         + futures_util::Sink<Message>
@@ -156,7 +221,8 @@ where
                 Err(_) => continue,
             };
             let out_tx_c = out_tx.clone();
-            handle_frame(&bus_c, out_tx_c, &v).await;
+            let label_c = label.clone();
+            handle_frame(&bus_c, out_tx_c, &v, &label_c).await;
         }
     };
 
@@ -168,12 +234,16 @@ where
 }
 
 
-async fn handle_frame(bus: &Bus, out_tx: mpsc::Sender<String>, v: &Value) {
+async fn handle_frame(bus: &Bus, out_tx: mpsc::Sender<String>, v: &Value, label: &str) {
     let send_json = |j: Value, tx: mpsc::Sender<String>| async move {
         let _ = tx.send(j.to_string()).await;
     };
-    // meta::connect 握手：回一个 ok
+    // meta::connect 握手：识别适配器身份（impl/version/platform）并回一个 ok
     if v.get("meta").and_then(|m| m.get("impl")).is_some() || v.pointer("/meta/impl").is_some() {
+        let meta = v.get("meta").cloned().unwrap_or(Value::Null);
+        let imp = meta.get("impl").and_then(|x| x.as_str()).unwrap_or("?");
+        let ver = meta.get("version").and_then(|x| x.as_str()).unwrap_or("?");
+        tracing::info!("适配器握手身份 impl={} version={} @ {}", imp, ver, label);
         let echo = v.get("echo").cloned().unwrap_or(json!(next_echo()));
         let resp = json!({
             "status": "ok", "retcode": 0, "data": {}, "echo": echo

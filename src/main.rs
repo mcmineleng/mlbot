@@ -79,18 +79,16 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // 反向 OneBot v12 WS（适配器主动连入）。当前仅 TCP 形态直接交给 walle-core；
-    // UDS/FD 形态需先自行监听再 upgrade（见 ob12.rs 注释）。
-    for se in &cfg.adapter {
-        if !matches!(se.ep, config::Endpoint::Tcp { .. }) {
-            tracing::warn!("适配器入口 {} 非 TCP：walle-core 反向 WS 仅支持 TCP，已跳过", se.as_socket_str());
-            continue;
-        }
+    // OneBot v12 适配器：type=server 反向 WS（监听，可被多适配器连入）；
+    // type=client 正向 WS（主动连出）。uri 必须含应用层协议头，日志打完整 uri。
+    for spec in &cfg.adapter {
         let bus = bus.clone();
-        let se = se.clone();
+        let spec = spec.clone();
         tokio::spawn(async move {
-            if let Err(e) = ob12::run_reverse_ws(bus, &se).await {
-                tracing::error!("适配器 WS {} 失败: {}", se.as_socket_str(), e);
+            if let Err(e) = ob12::run_adapter(bus, &spec).await {
+                tracing::error!("适配器 {} {} 失败: {}",
+                    if spec.role == config::AdapterRole::Server { "反向WS" } else { "正向WS" },
+                    spec.uri_full, e);
             }
         });
     }

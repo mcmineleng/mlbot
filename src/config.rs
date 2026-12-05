@@ -27,6 +27,33 @@ pub struct SchemeEndpoint {
     pub ep: Endpoint,
 }
 
+/// 适配器身份：反向 WS（我们是服务端，适配器连入）还是正向 WS（我们是 OB 客户端，主动连）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterRole {
+    /// type = "server"：反向 WS，我们监听，适配器主动连入。同一入口可被多个适配器连接。
+    Server,
+    /// type = "client"：正向 WS，我们作为 OneBot 客户端主动连到适配器。
+    Client,
+}
+
+impl AdapterRole {
+    fn parse(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "server" => Ok(AdapterRole::Server),
+            "client" => Ok(AdapterRole::Client),
+            _ => anyhow::bail!("connect.adapter.type 仅支持 \"server\"/\"client\"，got: {}", s),
+        }
+    }
+}
+
+/// 一条 [[connect.adapter]] 规格。uri_full 保留原始写法用于日志（含应用层协议头）。
+#[derive(Debug, Clone)]
+pub struct AdapterSpec {
+    pub role: AdapterRole,
+    pub uri_full: String,
+    pub ep: SchemeEndpoint,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Http,
@@ -86,6 +113,20 @@ pub fn parse_uri(s: &str, base: &Path) -> anyhow::Result<SchemeEndpoint> {
     };
 
     Ok(SchemeEndpoint { scheme, ep })
+}
+
+/// 适配器专用 URI 解析：**必须**显式带应用层协议头（ws:// 或 http://），
+/// 即 `ws://host:port` / `ws://unix:/path` / `ws://unix:fd:N`。
+/// 裸写 `unix:/xxx`、`tcp://host:port` 一律拒绝——适配器必须显式声明应用层协议。
+pub fn parse_adapter_uri(s: &str, base: &Path) -> anyhow::Result<SchemeEndpoint> {
+    let trimmed = s.trim();
+    if !(trimmed.starts_with("ws://") || trimmed.starts_with("http://")) {
+        anyhow::bail!(
+            "connect.adapter.uri 必须显式带应用层协议头（ws:// 或 http://），如 ws://127.0.0.1:3001 或 ws://unix:/tmp/x.sock；不允许裸写: {}",
+            s
+        );
+    }
+    parse_uri(trimmed, base)
 }
 
 /// raw 端点剩余串解析（无显式协议前缀时）：fd: 仅 Unix；绝对/盘符/相对路径 -> Unix；其余 -> tcp。
@@ -329,12 +370,19 @@ struct RawConfig {
 struct ConnectTable {
     http: Option<UriTable>,
     event: Option<UriTable>,
-    adapter: Option<UriTable>,
+    adapter: Option<Vec<AdapterEntryRaw>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 struct UriTable {
     uri: Option<UriValue>,
+}
+
+/// [[connect.adapter]] 单条原始项。type=server|client，uri 为完整协议地址。
+#[derive(Debug, Clone, Deserialize)]
+struct AdapterEntryRaw {
+    r#type: Option<String>,
+    uri: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,7 +402,7 @@ struct CommandTable {
 pub struct Config {
     pub http: Vec<SchemeEndpoint>,
     pub event: Vec<SchemeEndpoint>,
-    pub adapter: Vec<SchemeEndpoint>,
+    pub adapter: Vec<AdapterSpec>,
     pub plugins_dir: PathBuf,
     pub exit_signal: String,
     pub exit_timeout_secs: u64,
@@ -383,8 +431,20 @@ impl Config {
             .and_then(|h| h.uri.as_ref())
             .map(|u| u.parse_all(&dir)).transpose()?.unwrap_or_default();
         let adapter = rc.connect.as_ref().and_then(|c| c.adapter.as_ref())
-            .and_then(|h| h.uri.as_ref())
-            .map(|u| u.parse_all(&dir)).transpose()?.unwrap_or_default();
+            .map(|entries| -> anyhow::Result<Vec<AdapterSpec>> {
+                let mut out = Vec::new();
+                for (i, e) in entries.iter().enumerate() {
+                    let role = AdapterRole::parse(
+                        e.r#type.as_deref().ok_or_else(|| anyhow::anyhow!("[[connect.adapter]] 第 {} 条缺少 type", i + 1))?,
+                    )?;
+                    let uri = e.uri.as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("[[connect.adapter]] 第 {} 条缺少 uri", i + 1))?
+                        .to_string();
+                    let ep = parse_adapter_uri(&uri, &dir)?;
+                    out.push(AdapterSpec { role, uri_full: uri, ep });
+                }
+                Ok(out)
+            }).transpose()?.unwrap_or_default();
 
         if event.is_empty() {
             anyhow::bail!("connect.event.uri 必须至少配置一个（万能 socket 总线）");
