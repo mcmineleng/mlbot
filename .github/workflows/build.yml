@@ -47,9 +47,13 @@ on:
         default: false
       # ---- 选项 ----
       release:
-        description: "使用 cargo build --release"
+        description: "使用 cargo build --release（优化构建）"
         type: boolean
         default: true
+      publish:
+        description: "构建完成后发布一个 GitHub Release（否则只上传 artifact）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -137,75 +141,75 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # ---------- Linux 交叉编译工具链 ----------
-      - name: Setup Linux cross toolchain
+      # ---------- Linux：全部用自带 clang 交叉，不装任何工具链 ----------
+      - name: Setup Linux clang toolchain
         if: matrix.os == 'linux'
         shell: bash
         run: |
-          sudo apt-get update
-          case "${{ matrix.target }}" in
-            x86_64-unknown-linux-gnu)   sudo apt-get install -y gcc ;;
-            i686-unknown-linux-gnu)     sudo apt-get install -y gcc-multilib g++-multilib ;;
-            aarch64-unknown-linux-gnu)  sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu ;;
-            riscv64gc-unknown-linux-gnu) sudo apt-get install -y gcc-riscv64-linux-gnu g++-riscv64-linux-gnu ;;
-            mips64-unknown-linux-gnuabi64) sudo apt-get install -y gcc-mips64-linux-gnuabi64 g++-mips64-linux-gnuabi64 ;;
-            loongarch64-unknown-linux-gnu) sudo apt-get install -y gcc-loongarch64-linux-gnu g++-loongarch64-linux-gnu || true ;;
+          set -e
+          T="${{ matrix.target }}"
+          command -v clang >/dev/null || { echo "镜像未自带 clang"; exit 1; }
+          # 每个 target 对应的 clang 三元组 / 额外参数
+          case "$T" in
+            x86_64-unknown-linux-gnu)    TRIPLE="x86_64-unknown-linux-gnu";    EXTRA="";;
+            i686-unknown-linux-gnu)      TRIPLE="i686-unknown-linux-gnu";      EXTRA="-m32";;
+            aarch64-unknown-linux-gnu)   TRIPLE="aarch64-unknown-linux-gnu";   EXTRA="";;
+            riscv64gc-unknown-linux-gnu) TRIPLE="riscv64-unknown-linux-gnu";   EXTRA="";;
+            mips64-unknown-linux-gnuabi64) TRIPLE="mips64-unknown-linux-gnuabi64"; EXTRA="";;
+            loongarch64-unknown-linux-gnu) TRIPLE="loongarch64-unknown-linux-gnu"; EXTRA="";;
           esac
+          U=$(echo "$T" | tr 'a-z-' 'A-Z_')
+          # C/C++ 编译器走 clang，链接器也走 clang（由 clang 驱动 lld/gcc 风格参数）
+          echo "CC_$U=clang $EXTRA --target=$TRIPLE"   >> "$GITHUB_ENV"
+          echo "CXX_$U=clang++ $EXTRA --target=$TRIPLE" >> "$GITHUB_ENV"
+          echo "AR_$U=llvm-ar"                          >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${U}_LINKER=clang $EXTRA"  >> "$GITHUB_ENV"
+          echo "clang 交叉已配置: target=$T triple=$TRIPLE extra='$EXTRA'"
 
-      # ---------- Android NDK：直接配置 target 的 cc，不用 cargo-ndk ----------
-      - name: Setup Android NDK toolchain
+      # ---------- Android：直接用 NDK 自带 clang，配置 target 的 cc，不用 cargo-ndk ----------
+      - name: Setup Android NDK clang
         if: matrix.os == 'android'
         shell: bash
         run: |
+          set -e
           NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME}}"
           echo "NDK=$NDK"
           test -n "$NDK" || { echo "未找到 NDK"; exit 1; }
           HOST_TAG="linux-x86_64"
+          BIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
           case "${{ matrix.target }}" in
-            aarch64-linux-android)
-              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android29-clang"
-              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android29-clang++"
-              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
-            x86_64-linux-android)
-              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/x86_64-linux-android29-clang"
-              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/x86_64-linux-android29-clang++"
-              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
-            i686-linux-android)
-              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/i686-linux-android29-clang"
-              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/i686-linux-android29-clang++"
-              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
+            aarch64-linux-android) CC="$BIN/aarch64-linux-android29-clang";   CXX="$BIN/aarch64-linux-android29-clang++";;
+            x86_64-linux-android)  CC="$BIN/x86_64-linux-android29-clang";    CXX="$BIN/x86_64-linux-android29-clang++";;
+            i686-linux-android)    CC="$BIN/i686-linux-android29-clang";      CXX="$BIN/i686-linux-android29-clang++";;
           esac
-          echo "CC_${{ matrix.target }}=$CC"        >> "$GITHUB_ENV"
-          echo "CXX_${{ matrix.target }}=$CXX"      >> "$GITHUB_ENV"
-          echo "AR_${{ matrix.target }}=$AR"         >> "$GITHUB_ENV"
-          {
-            echo "CARGO_TARGET_$(echo ${{ matrix.target }} | tr 'a-z-' 'A-Z_')_LINKER=$CXX"
-          } >> "$GITHUB_ENV"
-          echo "链接器已设置: $CXX"
+          AR="$BIN/llvm-ar"
+          U=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+          echo "CC_$U=$CC"                          >> "$GITHUB_ENV"
+          echo "CXX_$U=$CXX"                        >> "$GITHUB_ENV"
+          echo "AR_$U=$AR"                          >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${U}_LINKER=$CXX"      >> "$GITHUB_ENV"
+          echo "Android clang 已配置: $CC"
 
-      # ---------- Linux 链接器环境变量 ----------
-      - name: Setup Linux linker env
-        if: matrix.os == 'linux'
+      # ---------- Windows：用自带 clang-cl 驱动 MSVC 目标 ----------
+      - name: Setup Windows clang-cl
+        if: matrix.os == 'windows'
         shell: bash
         run: |
+          set -e
+          command -v clang-cl >/dev/null || { echo "镜像未自带 clang-cl"; exit 1; }
           T="${{ matrix.target }}"
-          case "$T" in
-            x86_64-unknown-linux-gnu)    LINKER=x86_64-linux-gnu-gcc ;;
-            i686-unknown-linux-gnu)      LINKER=i686-linux-gnu-gcc ;;
-            aarch64-unknown-linux-gnu)   LINKER=aarch64-linux-gnu-gcc ;;
-            riscv64gc-unknown-linux-gnu) LINKER=riscv64-linux-gnu-gcc ;;
-            mips64-unknown-linux-gnuabi64) LINKER=mips64-linux-gnuabi64-gcc ;;
-            loongarch64-unknown-linux-gnu) LINKER=loongarch64-linux-gnu-gcc ;;
-          esac
-          KEY="CARGO_TARGET_$(echo "$T" | tr 'a-z-' 'A-Z_')_LINKER"
-          echo "${KEY}=${LINKER}" >> "$GITHUB_ENV"
+          U=$(echo "$T" | tr 'a-z-' 'A-Z_')
+          echo "CC_$U=clang-cl"                     >> "$GITHUB_ENV"
+          echo "CXX_$U=clang-cl"                    >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${U}_LINKER=lld-link"  >> "$GITHUB_ENV"
+          echo "Windows clang-cl 已配置: target=$T"
 
-      # ---------- Windows arm64 需要 lld-link 支持 ----------
+      # macOS：镜像自带 Xcode clang，无需任何配置
+
       - name: Build
         shell: bash
         run: |
-          FLAGS=""
-          if [ "${{ inputs.release }}" = "true" ]; then FLAGS="--release"; fi
+          FLAGS=""; if [ "${{ inputs.release }}" = "true" ]; then FLAGS="--release"; fi
           echo "cargo build $FLAGS --target ${{ matrix.target }}"
           cargo build $FLAGS --target "${{ matrix.target }}" --bins
 
@@ -224,6 +228,7 @@ jobs:
           done
           tar -czf "$STAGE.tar.gz" "$STAGE"
           echo "ASSET=$STAGE.tar.gz" >> "$GITHUB_ENV"
+          echo "ASSET_NAME=$STAGE.tar.gz" >> "$GITHUB_ENV"
 
       # ---------- 打包 (Windows) ----------
       - name: Package (Windows)
@@ -240,10 +245,33 @@ jobs:
           done
           cd "$STAGE" && zip -r "../$STAGE.zip" . && cd ..
           echo "ASSET=$STAGE.zip" >> "$GITHUB_ENV"
+          echo "ASSET_NAME=$STAGE.zip" >> "$GITHUB_ENV"
 
+      # ---------- 始终以 artifact 上传产物 ----------
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: mlbot-${{ matrix.os }}-${{ matrix.arch }}
           path: ${{ env.ASSET }}
           if-no-files-found: warn
+
+  # ---------- 可选：发布 GitHub Release ----------
+  publish:
+    needs: [prepare, build]
+    if: inputs.publish == true && needs.prepare.outputs.have_jobs == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          generate_release_notes: true
+          files: dist/*
