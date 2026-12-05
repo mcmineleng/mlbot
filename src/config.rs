@@ -426,6 +426,41 @@ pub struct Config {
     pub base_dir: PathBuf,
 }
 
+/// 把 toml 解析错误翻译成对用户（中文用户）友好的提示：
+/// 定位到出错行/列，附上原文片段，并针对常见写错给出修法建议。
+fn explain_toml_err(raw: &str, path: &std::path::Path, e: &toml::de::Error) -> String {
+    let (ln, col) = e.line_col().unwrap_or((0, 0));
+    let line_text = raw.lines().nth(ln.saturating_sub(1)).unwrap_or("").trim();
+    let mut msg = format!(
+        "配置文件 {} 第 {} 行第 {} 列解析失败：\n    出错内容：{}\n    原因：{}",
+        path.display(),
+        ln,
+        col,
+        line_text,
+        e.message(),
+    );
+    // 针对常见写错的中文修法提示
+    let hint = if line_text.contains("connect.adapter.uri")
+        || line_text.contains("connect.adapter")
+    {
+        "「connect.adapter」现在必须是数组写法（多个适配器可重复写）：\n      \
+         [[connect.adapter]]\n      \
+         type = \"server\"        # server=反向WS（我们监听等OB连入）；client=正向WS（我们主动连）\n      \
+         uri  = \"ws://127.0.0.1:3001\"   # 先应用层协议(ws://)，再连接层；UDS 写 ws://unix:/路径\n      \
+         # token = \"可选鉴权\"\n      \
+     注意 uri 必须显式带 ws:// 或 http:// 头，不允许裸写 unix:/xxx。"
+    } else if line_text.contains("connect.event.uri") || line_text.contains("connect.http.uri") {
+        "uri 写法示例：connect.event.uri = \"unix:./test.sock\" 或 \"tcp://127.0.0.1:1234\"。"
+    } else if line_text.contains("[[connect.adapter]]") || line_text.contains("type =") {
+        "[[connect.adapter]] 每条需含 type = \"server\"/\"client\" 与 uri = \"ws://...\" 两个字段。"
+    } else {
+        "请检查该行的 TOML 语法（引号是否成对、是否漏了 = 号、字符串/数组/表类型是否写对）。"
+    };
+    msg.push_str("\n    怎么改：");
+    msg.push_str(hint);
+    msg
+}
+
 impl Config {
     /// 从 MLBOT_CONFIG 目录加载 config.toml。
     pub fn load() -> anyhow::Result<Self> {
@@ -436,7 +471,9 @@ impl Config {
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("读取配置 {} 失败: {}", path.display(), e))?;
         let raw = expand_env_in_toml(&raw);
-        let rc: RawConfig = toml::from_str(&raw)?;
+        let rc: RawConfig = toml::from_str(&raw).map_err(|e| {
+            anyhow::anyhow!("{}", explain_toml_err(&raw, &path, &e))
+        })?;
 
         let http = rc.connect.as_ref().and_then(|c| c.http.as_ref())
             .and_then(|h| h.uri.as_ref())
@@ -538,7 +575,10 @@ pub fn load_plugins(base_dir: &Path) -> anyhow::Result<Vec<PluginEntry>> {
             return Err(anyhow::anyhow!("读取 {} 失败: {}", path.display(), e));
         }
     };
-    let rp: RawPlugins = toml::from_str(&expand_env_in_toml(&raw))?;
+    let expanded = expand_env_in_toml(&raw);
+    let rp: RawPlugins = toml::from_str(&expanded).map_err(|e| {
+        anyhow::anyhow!("{}", explain_toml_err(&expanded, &path, &e))
+    })?;
     Ok(rp.plugins.unwrap_or_default())
 }
 
@@ -572,7 +612,10 @@ impl Manifest {
         let path = plugin_dir.join("manifest.toml");
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("读取 manifest {} 失败: {}", path.display(), e))?;
-        let m: Manifest = toml::from_str(&expand_env_in_toml(&raw))?;
+        let expanded = expand_env_in_toml(&raw);
+        let m: Manifest = toml::from_str(&expanded).map_err(|e| {
+            anyhow::anyhow!("{}", explain_toml_err(&expanded, &path, &e))
+        })?;
         Ok(m)
     }
 }
