@@ -438,8 +438,20 @@ impl PluginEntry {
 
 pub fn load_plugins(base_dir: &Path) -> anyhow::Result<Vec<PluginEntry>> {
     let path = base_dir.join("plugins.toml");
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| anyhow::anyhow!("读取 {} 失败: {}", path.display(), e))?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 没有插件是合法状态：不报错，按空列表继续。
+            tracing::warn!(
+                "未找到 {}，按空插件列表启动（无插件运行）",
+                path.display()
+            );
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            return Err(anyhow::anyhow!("读取 {} 失败: {}", path.display(), e));
+        }
+    };
     let rp: RawPlugins = toml::from_str(&expand_env_in_toml(&raw))?;
     Ok(rp.plugins.unwrap_or_default())
 }
