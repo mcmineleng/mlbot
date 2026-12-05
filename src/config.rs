@@ -52,6 +52,8 @@ pub struct AdapterSpec {
     pub role: AdapterRole,
     pub uri_full: String,
     pub ep: SchemeEndpoint,
+    /// OB12 鉴权 token。server(反向)：校验对端 Authorization；client(正向)：握手自带。
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +385,7 @@ struct UriTable {
 struct AdapterEntryRaw {
     r#type: Option<String>,
     uri: Option<String>,
+    token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,7 +444,8 @@ impl Config {
                         .ok_or_else(|| anyhow::anyhow!("[[connect.adapter]] 第 {} 条缺少 uri", i + 1))?
                         .to_string();
                     let ep = parse_adapter_uri(&uri, &dir)?;
-                    out.push(AdapterSpec { role, uri_full: uri, ep });
+                    let token = e.token.clone().filter(|s| !s.is_empty());
+                    out.push(AdapterSpec { role, uri_full: uri, ep, token });
                 }
                 Ok(out)
             }).transpose()?.unwrap_or_default();

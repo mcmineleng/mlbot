@@ -38,11 +38,12 @@ pub async fn run_adapter(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> {
 
 pub async fn run_reverse_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> {
     let se = &spec.ep;
+    let token = spec.token.clone();
     match &se.ep {
         Endpoint::Tcp { host, port } => {
             let l = TcpListener::bind((host.as_str(), *port)).await?;
             tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
-            accept_loop(l, bus, spec.uri_full.clone()).await?;
+            accept_loop(l, bus, spec.uri_full.clone(), token).await?;
         }
         #[cfg(unix)]
         Endpoint::Fd { fd } => {
@@ -51,7 +52,7 @@ pub async fn run_reverse_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
             std_l.set_nonblocking(true)?;
             let l = TcpListener::from_std(std_l)?;
             tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
-            accept_loop(l, bus, spec.uri_full.clone()).await?;
+            accept_loop(l, bus, spec.uri_full.clone(), token).await?;
         }
         Endpoint::Unix { path } => {
             #[cfg(unix)]
@@ -61,7 +62,7 @@ pub async fn run_reverse_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
                 }
                 let l = UnixListener::bind(path)?;
                 tracing::info!("OneBot v12 反向 WS 监听 {}", spec.uri_full);
-                accept_unix_loop(l, bus, spec.uri_full.clone()).await?;
+                accept_unix_loop(l, bus, spec.uri_full.clone(), token).await?;
             }
             #[cfg(windows)]
             {
@@ -84,7 +85,8 @@ pub async fn run_forward_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
         Endpoint::Tcp { host, port } => {
             let endpoint = format!("ws://{}:{}", host, port);
             tracing::info!("OneBot v12 正向 WS 连接 {}", spec.uri_full);
-            let (ws, _) = connect_async(&endpoint).await
+            let req = ws_request(&endpoint, spec.token.as_deref())?;
+            let (ws, _) = connect_async(req).await
                 .map_err(|e| anyhow::anyhow!("正向 WS 连接 {} 失败: {}", endpoint, e))?;
             conn_loop(ws, bus, url).await;
         }
@@ -92,7 +94,8 @@ pub async fn run_forward_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
         Endpoint::Unix { path } => {
             let stream = UnixStream::connect(path).await
                 .map_err(|e| anyhow::anyhow!("正向 WS 连接 UDS {} 失败: {}", path, e))?;
-            let (ws, _) = client_async("ws://localhost/", stream).await
+            let req = ws_request("ws://localhost/", spec.token.as_deref())?;
+            let (ws, _) = client_async(req, stream).await
                 .map_err(|e| anyhow::anyhow!("正向 WS UDS 握手失败: {}", e))?;
             tracing::info!("OneBot v12 正向 WS 连接 {}", spec.uri_full);
             conn_loop(ws, bus, url).await;
@@ -103,7 +106,8 @@ pub async fn run_forward_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
             let std_stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(*fd) };
             std_stream.set_nonblocking(true)?;
             let stream = UnixStream::from_std(std_stream)?;
-            let (ws, _) = client_async("ws://localhost/", stream).await
+            let req = ws_request("ws://localhost/", spec.token.as_deref())?;
+            let (ws, _) = client_async(req, stream).await
                 .map_err(|e| anyhow::anyhow!("正向 WS fd 握手失败: {}", e))?;
             tracing::info!("OneBot v12 正向 WS 连接 fd:{} ({})", fd, spec.uri_full);
             conn_loop(ws, bus, url).await;
@@ -116,6 +120,31 @@ pub async fn run_forward_ws(bus: Bus, spec: &AdapterSpec) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// 构造带 Authorization 头的握手请求（正向 WS 用）。token 为空则不带头。
+fn ws_request(
+    url: &str,
+    token: Option<&str>,
+) -> anyhow::Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    use tokio_tungstenite::tungstenite::handshake::client::Request;
+    let mut req = Request::builder().uri(url);
+    if let Some(t) = token {
+        req = req.header("Authorization", format!("Bearer {}", t));
+    }
+    req.body(()).map_err(|e| anyhow::anyhow!("构造 WS 握手请求失败: {}", e))
+}
+
+/// 校验反向 WS 对端带来的 token：从握手请求头取 Authorization，与配置比对。
+/// 配置未设 token 时一律放行；设了则要求 `Bearer <token>` 完全匹配。
+fn verify_token(req: &tokio_tungstenite::tungstenite::handshake::server::Request, token: Option<&str>) -> bool {
+    let Some(expect) = token else { return true; };
+    req.headers()
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|got| got == expect)
+        .unwrap_or(false)
+}
+
 /// 展示用 ws url（连接身份日志）。
 fn ws_url_for_display(se: &crate::config::SchemeEndpoint) -> String {
     match &se.ep {
@@ -126,14 +155,24 @@ fn ws_url_for_display(se: &crate::config::SchemeEndpoint) -> String {
     }
 }
 
-async fn accept_loop(l: TcpListener, bus: Bus, label: String) -> anyhow::Result<()> {
+async fn accept_loop(l: TcpListener, bus: Bus, label: String, token: Option<String>) -> anyhow::Result<()> {
     loop {
         let (sock, peer) = l.accept().await?;
         let _ = sock.set_nodelay(true);
         let bus = bus.clone();
         let label = label.clone();
+        let token = token.clone();
         tokio::spawn(async move {
-            let ws = match tokio_tungstenite::accept_async(sock).await {
+            let token_ref = token.clone();
+            let ws = tokio_tungstenite::accept_hdr_async(sock, move |req: &tokio_tungstenite::tungstenite::handshake::server::Request| {
+                use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Response};
+                if verify_token(req, token_ref.as_deref()) {
+                    Ok(Response::new(None))
+                } else {
+                    Err(Response::builder().status(401).body(None).unwrap_or_else(|_| ErrorResponse::new(None)))
+                }
+            }).await;
+            let ws = match ws {
                 Ok(w) => w,
                 Err(e) => {
                     tracing::warn!("适配器 WS 握手失败 {} ({}): {}", peer, label, e);
@@ -147,13 +186,23 @@ async fn accept_loop(l: TcpListener, bus: Bus, label: String) -> anyhow::Result<
 }
 
 #[cfg(unix)]
-async fn accept_unix_loop(l: UnixListener, bus: Bus, label: String) -> anyhow::Result<()> {
+async fn accept_unix_loop(l: UnixListener, bus: Bus, label: String, token: Option<String>) -> anyhow::Result<()> {
     loop {
         let (sock, _) = l.accept().await?;
         let bus = bus.clone();
         let label = label.clone();
+        let token = token.clone();
         tokio::spawn(async move {
-            let ws = match tokio_tungstenite::accept_async(sock).await {
+            let token_ref = token.clone();
+            let ws = tokio_tungstenite::accept_hdr_async(sock, move |req: &tokio_tungstenite::tungstenite::handshake::server::Request| {
+                use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Response};
+                if verify_token(req, token_ref.as_deref()) {
+                    Ok(Response::new(None))
+                } else {
+                    Err(Response::builder().status(401).body(None).unwrap_or_else(|_| ErrorResponse::new(None)))
+                }
+            }).await;
+            let ws = match ws {
                 Ok(w) => w,
                 Err(e) => {
                     tracing::warn!("适配器 UDS WS 握手失败 ({}): {}", label, e);
