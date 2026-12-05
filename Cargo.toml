@@ -24,7 +24,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 axum = { version = "0.7", features = ["ws", "macros"] }
-tower-http = { version = "0.5", features = ["cors", "fs"] }
 tokio-tungstenite = "0.21"
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -45,7 +44,6 @@ hyper-util = { version = "0.1", features = ["full"] }
 # 只用它的 OneBot v11 事件类型做校验/归一化，传输层自带（tokio-tungstenite），
 # 故不开 websocket/http feature。0.9 不存在，最新稳定为 0.7.4。
 
-# unix-only：FD 上建 UDS / 进程信号
+# unix-only：FD 上建 UDS / 进程信号 / pre_exec 注入 PLUGIN_PID
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["signal", "process", "fs"] }
 libc = "0.2"
