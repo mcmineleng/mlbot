@@ -42,7 +42,7 @@ fn stream_peer(_s: &crate::net::Stream) -> String {
 async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> anyhow::Result<()> {
     let (reader, writer) = stream.split();
     let (out_tx, out_rx) = mpsc::channel::<Envelope>(128);
-    let registered = Arc::new(tokio::sync::Mutex::new(Option::<String>::none()));
+    let registered = Arc::new(tokio::sync::Mutex::new(Option::<String>::None));
 
     // 写循环
     let writer_task = tokio::spawn(codec::write_loop(writer, out_rx));

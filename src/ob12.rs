@@ -7,7 +7,6 @@
 //! 事件：适配器 -> 这里 -> bus.broadcast_event（EventDeliver），dispatch 处理 /id /help。
 //! 动作：插件 Action / 内置指令 -> bus.emit_action -> 这里以 OB12 action 帧发给适配器。
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
@@ -102,33 +101,51 @@ async fn accept_unix_loop(l: UnixListener, bus: Bus) -> anyhow::Result<()> {
     }
 }
 
-type WsSink = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-    Message,
->;
+async fn conn_loop<S>(ws: S, bus: Bus)
+where
+    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + SinkExt<Message>
+        + Send
+        + 'static,
+    <S as SinkExt<Message>>::Error: std::fmt::Display,
+{
+    let (sink, mut stream) = ws.split();
+    // 单写者：只有 writer 任务持有 sink；reader 需要发帧时经 out 通道转交给 writer。
+    // 插件 Action 走 action 通道（bus 期望 (echo, params) 元组），writer 合并两路。
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+    let (act_tx, mut act_rx) = mpsc::channel::<(String, Value)>(64);
+    bus.set_action_sender(act_tx).await;
 
-async fn conn_loop(
-    ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-    bus: Bus,
-) {
-    let (mut sink, mut stream) = ws.split();
-    // 注册一个临时 action 发送端：插件 Action 通过 mpsc 到达这里写出
-    let (tx, mut rx) = mpsc::channel::<(String, Value)>(64);
-    let action_bus = bus.clone();
-    register_action_sender(&action_bus, tx);
-
-    let writer = async {
-        while let Some((echo, val)) = rx.recv().await {
-            let mut m = val.as_object().cloned().unwrap_or_default();
-            m.insert("echo".into(), json!(echo));
-            if sink.send(Message::Text(json!(m).to_string())).await.is_err() {
+    let mut writer = sink;
+    let writer_task = async move {
+        loop {
+            let text = tokio::select! {
+                o = out_rx.recv() => match o { Some(s) => s, None => break },
+                a = act_rx.recv() => match a {
+                    Some((echo, val)) => {
+                        let mut m = val.as_object().cloned().unwrap_or_default();
+                        m.insert("echo".into(), json!(echo));
+                        json!(m).to_string()
+                    }
+                    None => break,
+                },
+            };
+            if writer.send(Message::Text(text)).await.is_err() {
                 break;
             }
         }
     };
 
-    let reader = async {
-        while let Some(Ok(msg)) = stream.next().await {
+    let bus_c = bus.clone();
+    let reader_task = async move {
+        while let Some(item) = stream.next().await {
+            let msg = match item {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!("适配器连接读错误: {}", e);
+                    break;
+                }
+            };
             let text = match msg {
                 Message::Text(t) => t.to_string(),
                 Message::Close(_) => break,
@@ -138,28 +155,30 @@ async fn conn_loop(
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            handle_frame(&bus, &mut sink, &v).await;
+            let out_tx_c = out_tx.clone();
+            handle_frame(&bus_c, out_tx_c, &v).await;
         }
     };
 
     tokio::select! {
-        _ = reader => {}
-        _ = writer => {}
+        _ = reader_task => {}
+        _ = writer_task => {}
     }
     tracing::info!("适配器连接断开");
 }
 
-async fn handle_frame<S>(bus: &Bus, sink: &mut S, v: &Value)
-where
-    S: SinkExt<Message> + Unpin,
-{
+
+async fn handle_frame(bus: &Bus, out_tx: mpsc::Sender<String>, v: &Value) {
+    let send_json = |j: Value, tx: mpsc::Sender<String>| async move {
+        let _ = tx.send(j.to_string()).await;
+    };
     // meta::connect 握手：回一个 ok
     if v.get("meta").and_then(|m| m.get("impl")).is_some() || v.pointer("/meta/impl").is_some() {
         let echo = v.get("echo").cloned().unwrap_or(json!(next_echo()));
         let resp = json!({
             "status": "ok", "retcode": 0, "data": {}, "echo": echo
         });
-        let _ = sink.send(Message::Text(resp.to_string())).await;
+        send_json(resp, out_tx).await;
         return;
     }
     // action 响应：按 echo 回收
@@ -201,11 +220,6 @@ where
     .await;
 }
 
-/// 把适配器发送端塞进 bus 的共享位，供 emit_action 使用。
-fn register_action_sender(bus: &Bus, tx: mpsc::Sender<(String, Value)>) {
-    bus.set_action_sender(tx).await;
-}
-
 /// 插件发来的 ActionCall -> OB12 action 帧（id 作为 echo 回收）。
 pub fn build_action(call: &ActionCall) -> (String, Value) {
     let mut params = call.params.as_object().cloned().unwrap_or_default();
@@ -213,9 +227,6 @@ pub fn build_action(call: &ActionCall) -> (String, Value) {
         params.insert("detail_type".into(), json!("private"));
     }
     params.insert("message".into(), params.get("message").cloned().unwrap_or(json!([])));
-    let mut m = HashMap::new();
-    m.insert("action", json!(call.action));
-    m.insert("params", Value::Object(params));
     let echo = call.id.clone();
-    (echo, Value::Object(m.into_iter().collect()))
+    (echo, json!({ "action": call.action, "params": Value::Object(params) }))
 }

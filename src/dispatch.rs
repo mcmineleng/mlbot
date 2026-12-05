@@ -11,7 +11,7 @@ pub fn extract_text(payload: &Value) -> String {
     let msg = payload.get("message").or_else(|| payload.pointer("/detail/message"));
     match msg {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Arr(arr)) => arr
+        Some(Value::Array(arr)) => arr
             .iter()
             .filter_map(|seg| {
                 if seg.get("type").and_then(|t| t.as_str()) == Some("text") {

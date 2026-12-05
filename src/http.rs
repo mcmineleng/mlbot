@@ -2,10 +2,8 @@
 //! 则通过万能 socket 把请求以 NDJSON 转发给插件，用唯一 id 关联回包。
 //! 复用同一 http.uri 配置，WS 升级也走这里（见 ws.rs）。
 
-use std::net::SocketAddr;
-
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::any;
@@ -14,13 +12,13 @@ use base64::Engine as _;
 
 use crate::bus::Bus;
 use crate::net::HttpListener;
-use crate::ws;
 use crate::proto::{Envelope, HttpRequest};
+use crate::ws;
 
 #[derive(Clone)]
-struct AppState {
-    bus: Bus,
-    local: String,
+pub(crate) struct AppState {
+    pub(crate) bus: Bus,
+    pub(crate) local: String,
 }
 
 /// 启动所有 HTTP 监听（可能多个端点）。每个端点一个 axum 服务。
@@ -36,18 +34,22 @@ pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Resu
         HttpListener::Tcp(l) => {
             axum::serve(l, app).await?;
         }
-        HttpListener::Unix(l) => {
-            axum::serve(l, app).await?;
+        HttpListener::Unix(_) => {
+            // axum::serve 仅支持 TcpListener；UDS/FD 上的 HTTP 转发待后续接入
+            // （需 hyper-util 手动 accept+serve_connection），当前明确报错避免误用。
+            anyhow::bail!(
+                "HTTP over unix/fd 暂未实现，请将 connect.http.uri 配置为 tcp:// 形式"
+            );
         }
     }
-    let _: Option<SocketAddr> = None;
     Ok(())
 }
 
 /// 兜底：查路由表。命中则转发给插件；否则返回空 200。
 async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response {
     let path = req.uri().path().to_string();
-    // WS 升级请求：若该路径被 ws 插件注册，交由 ws 模块处理（此处仅占位标识）
+
+    // WS 升级请求：若该路径被 ws 插件注册，交由 ws 模块代理
     if is_ws_upgrade(req.headers()) {
         if let Some(owner) = st.bus.lookup_ws(&path) {
             let (mut parts, body) = req.into_parts();
@@ -55,9 +57,6 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                 Ok(w) => w,
                 Err(_) => return bad_request(),
             };
-            if !body.is_end_stream() {
-                return bad_request();
-            }
             let req2 = Request::from_parts(parts, body);
             let peer = req2
                 .headers()
@@ -82,14 +81,14 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
     };
 
     // 收集请求
-    let (parts, body) = req.into_parts();
+    let (_parts, body) = req.into_parts();
     let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024).await.unwrap_or_default();
     let body_b64 = if bytes.is_empty() {
         None
     } else {
         Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
     };
-    let headers: Vec<(String, String)> = parts
+    let headers: Vec<(String, String)> = _parts
         .headers
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
@@ -97,7 +96,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
 
     let id = Envelope::new_id();
     let rx = st.bus.await_response(id.clone());
-    let peer = parts
+    let peer = _parts
         .headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -111,9 +110,9 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
             Envelope::HttpRequest(HttpRequest {
                 r#type: "http_request".into(),
                 id,
-                method: parts.method.as_str().to_string(),
+                method: _parts.method.as_str().to_string(),
                 path,
-                query: parts.uri.query().map(|q| q.to_string()),
+                query: _parts.uri.query().map(|q| q.to_string()),
                 headers,
                 body_b64,
                 peer,
@@ -135,7 +134,10 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
             let mut b = Response::builder().status(resp.status);
             if let Some(hm) = b.headers_mut() {
                 for (k, v) in resp.headers {
-                    if let (Ok(name), Ok(val)) = (k.parse::<axum::http::header::HeaderName>(), v.parse::<axum::http::header::HeaderValue>()) {
+                    if let (Ok(name), Ok(val)) = (
+                        k.parse::<axum::http::header::HeaderName>(),
+                        v.parse::<axum::http::header::HeaderValue>(),
+                    ) {
                         hm.insert(name, val);
                     }
                 }
@@ -166,4 +168,3 @@ fn is_ws_upgrade(h: &HeaderMap) -> bool {
         .map(|s| s.eq_ignore_ascii_case("websocket"))
         .unwrap_or(false)
 }
-

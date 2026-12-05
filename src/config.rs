@@ -158,7 +158,7 @@ struct ConnectTable {
     adapter: Option<UriTable>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 struct UriTable {
     uri: Option<UriValue>,
 }
@@ -271,13 +271,13 @@ pub fn load_plugins(base_dir: &Path) -> anyhow::Result<Vec<PluginEntry>> {
 
 // ---- manifest.toml（各插件目录内） ----
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
     pub info: ManifestInfo,
     pub run: Option<RunTable>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ManifestInfo {
     pub id: String,
     pub name: Option<String>,
@@ -286,7 +286,7 @@ pub struct ManifestInfo {
     pub descfile: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct RunTable {
     pub start: Option<String>,
     pub stop: Option<String>,

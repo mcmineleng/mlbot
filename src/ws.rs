@@ -7,9 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use base64::Engine as _;
 
 use crate::bus::Bus;
+use crate::http::AppState;
 use crate::proto::{Envelope, WsClose, WsFrame, WsOpen};
-
-use super::AppState;
 
 /// 代理一条 WS 连接：客户端帧 -> 插件；插件帧 -> 客户端。
 pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: String, mut sock: WebSocket) {
@@ -50,7 +49,7 @@ pub async fn proxy_connection(st: AppState, owner: String, path: String, peer: S
                 }
                 Envelope::WsClose(c) => {
                     let _ = sock
-                        .send(Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
                             code: c.code.unwrap_or(1000).into(),
                             reason: "".into(),
                         })))
