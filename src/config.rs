@@ -365,7 +365,16 @@ impl UriValue {
 struct RawConfig {
     connect: Option<ConnectTable>,
     plugins: Option<PluginsTable>,
+    plugin: Option<PluginTable>,
     command: Option<CommandTable>,
+}
+
+/// [plugin] 段：插件进程相关全局设置。
+#[derive(Debug, Deserialize)]
+struct PluginTable {
+    /// 运行 command.start/stop/restart/reload 脚本所用的 shell。
+    /// 空/未设置时默认 "/bin/env bash"（Windows 下忽略，固定用 cmd）。
+    shell: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -410,6 +419,8 @@ pub struct Config {
     pub exit_signal: String,
     pub exit_timeout_secs: u64,
     pub command_prefix: String,
+    /// 运行插件脚本用的 shell（Windows 下固定 cmd，忽略此值）
+    pub plugin_shell: String,
     /// 传给插件的 MLBOT_SOCKET（event 第一个端点的 socket 表述）
     pub mlbot_socket: String,
     pub base_dir: PathBuf,
@@ -463,16 +474,27 @@ impl Config {
         let exit_timeout_secs = rc.plugins.as_ref().and_then(|p| p.exit_timeout_secs).unwrap_or(5);
         let command_prefix = rc.command.as_ref().and_then(|c| c.prefix.clone()).unwrap_or_else(|| "/".to_string());
 
+        // plugin.shell：空/未设置默认 /bin/env bash（Windows 忽略，固定 cmd）
+        let plugin_shell = rc.plugin.as_ref()
+            .and_then(|p| p.shell.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(default_shell);
+        let plugin_shell = if cfg!(windows) { "cmd".to_string() } else { plugin_shell };
+
         // MLBOT_SOCKET = event 第一个端点
         let mlbot_socket = event[0].as_socket_str();
 
         Ok(Self {
             http, event, adapter,
-            plugins_dir, exit_signal, exit_timeout_secs, command_prefix,
+            plugins_dir, exit_signal, exit_timeout_secs, command_prefix, plugin_shell,
             mlbot_socket,
             base_dir: dir,
         })
     }
+}
+
+fn default_shell() -> String {
+    if cfg!(windows) { "cmd".to_string() } else { "/bin/env bash".to_string() }
 }
 
 fn resolve_path(base: &Path, p: &str) -> PathBuf {

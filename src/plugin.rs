@@ -39,6 +39,7 @@ pub struct PluginManager {
     mlbot_socket: String,
     exit_signal: String,
     exit_timeout_secs: u64,
+    shell: String,
 }
 
 struct ManagerInner {
@@ -46,12 +47,18 @@ struct ManagerInner {
 }
 
 impl PluginManager {
-    pub fn new(mlbot_socket: String, exit_signal: String, exit_timeout_secs: u64) -> Self {
+    pub fn new(
+        mlbot_socket: String,
+        exit_signal: String,
+        exit_timeout_secs: u64,
+        shell: String,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ManagerInner { plugins: HashMap::new() })),
             mlbot_socket,
             exit_signal,
             exit_timeout_secs,
+            shell,
         }
     }
 
@@ -110,7 +117,7 @@ impl PluginManager {
     }
 
     fn spawn_shell(&self, start: &str, pdir: &std::path::Path) -> anyhow::Result<Child> {
-        let mut cmd = Command::new(shell());
+        let mut cmd = Command::new(&self.shell);
         if cfg!(windows) {
             cmd.arg("/C").arg(start);
         } else {
@@ -133,7 +140,7 @@ impl PluginManager {
         if let Some(mut rp) = guard.plugins.remove(id) {
             let pid = rp.effective_pid();
             if let Some(cmd) = rp.stop_cmd.take() {
-                let _ = spawn_shell_detached(&cmd, &rp.dir, pid, &self.mlbot_socket);
+                let _ = spawn_shell_detached(&cmd, &rp.dir, pid, &self.mlbot_socket, &self.shell);
             }
             if let Some(mut child) = rp.child.take() {
                 drop(guard);
@@ -148,7 +155,7 @@ impl PluginManager {
         let guard = self.inner.lock().await;
         if let Some(rp) = guard.plugins.get(id) {
             if let Some(cmd) = rp.reload_cmd.clone() {
-                let _ = spawn_shell_detached(&cmd, &rp.dir, rp.effective_pid(), &self.mlbot_socket);
+                let _ = spawn_shell_detached(&cmd, &rp.dir, rp.effective_pid(), &self.mlbot_socket, &self.shell);
             } else {
                 if let Some(pid) = rp.effective_pid() {
                     send_hup(pid);
@@ -169,7 +176,7 @@ impl PluginManager {
         if let Some(cmd) = has_custom {
             // 自定义 restart：脚本负责停旧起新，并把新 PID 写到 stdout 最后一行回传。
             // 同时注入 PLUGIN_PID（旧 PID）与 MLBOT_SOCKET 供脚本使用。
-            match run_script_capture(&cmd, &dir, pid, &self.mlbot_socket).await {
+            match run_script_capture(&cmd, &dir, pid, &self.mlbot_socket, &self.shell).await {
                 Ok(out) => {
                     if let Some(new_pid) = parse_reported_pid(&out) {
                         let mut guard = self.inner.lock().await;
@@ -206,17 +213,14 @@ impl PluginManager {
     }
 }
 
-fn shell() -> &'static str {
-    if cfg!(windows) { "cmd" } else { "sh" }
-}
-
 fn spawn_shell_detached(
     cmd: &str,
     pdir: &std::path::Path,
     plugin_pid: Option<u32>,
     mlbot_socket: &str,
+    shell: &str,
 ) -> anyhow::Result<()> {
-    let mut c = Command::new(shell());
+    let mut c = Command::new(shell);
     if cfg!(windows) {
         c.arg("/C").arg(cmd);
     } else {
@@ -239,8 +243,9 @@ async fn run_script_capture(
     pdir: &std::path::Path,
     plugin_pid: Option<u32>,
     mlbot_socket: &str,
+    shell: &str,
 ) -> anyhow::Result<String> {
-    let mut c = Command::new(shell());
+    let mut c = Command::new(shell);
     if cfg!(windows) {
         c.arg("/C").arg(cmd);
     } else {

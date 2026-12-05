@@ -94,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 启动插件进程
-    let pm = plugin::PluginManager::new(cfg.mlbot_socket.clone(), cfg.exit_signal.clone(), cfg.exit_timeout_secs);
+    let pm = plugin::PluginManager::new(cfg.mlbot_socket.clone(), cfg.exit_signal.clone(), cfg.exit_timeout_secs, cfg.plugin_shell.clone());
     pm.start_all(&cfg.base_dir, &cfg.plugins_dir).await?;
 
     // 等待退出信号
