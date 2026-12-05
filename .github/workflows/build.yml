@@ -1,0 +1,249 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      # ---- 平台开关 ----
+      windows:
+        description: "构建 Windows"
+        type: boolean
+        default: true
+      linux:
+        description: "构建 Linux"
+        type: boolean
+        default: true
+      macos:
+        description: "构建 macOS"
+        type: boolean
+        default: true
+      android:
+        description: "构建 Android"
+        type: boolean
+        default: false
+      # ---- 架构开关 ----
+      x86:
+        description: "x86 (32位)"
+        type: boolean
+        default: false
+      x86_64:
+        description: "x86_64 (amd64)"
+        type: boolean
+        default: true
+      arm64:
+        description: "arm64 (aarch64)"
+        type: boolean
+        default: true
+      loong:
+        description: "LoongArch64 (仅 Linux)"
+        type: boolean
+        default: false
+      riscv:
+        description: "RISC-V 64 (仅 Linux)"
+        type: boolean
+        default: false
+      mips64:
+        description: "MIPS64 (仅 Linux)"
+        type: boolean
+        default: false
+      # ---- 选项 ----
+      release:
+        description: "使用 cargo build --release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_NAME: mlbot
+  BINS: mlbot mlbotctl
+
+jobs:
+  # 根据开关计算构建矩阵
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      have_jobs: ${{ steps.gen.outputs.have_jobs }}
+    steps:
+      - id: gen
+        shell: bash
+        env:
+          P_WIN: ${{ inputs.windows }}
+          P_LINUX: ${{ inputs.linux }}
+          P_MACOS: ${{ inputs.macos }}
+          P_ANDROID: ${{ inputs.android }}
+          A_X86: ${{ inputs.x86 }}
+          A_X86_64: ${{ inputs.x86_64 }}
+          A_ARM64: ${{ inputs.arm64 }}
+          A_LOONG: ${{ inputs.loong }}
+          A_RISCV: ${{ inputs.riscv }}
+          A_MIPS64: ${{ inputs.mips64 }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          def b(v): return str(v).lower() == 'true'
+          include = []
+          def add(osname, arch, target, runner, abi=None):
+              include.append({"os": osname, "arch": arch, "target": target,
+                              "runner": runner, "abi": abi or ""})
+          # Linux
+          if b(os.environ['P_LINUX']):
+              if b(os.environ['A_X86_64']): add("linux","x86_64","x86_64-unknown-linux-gnu","ubuntu-latest")
+              if b(os.environ['A_X86']):    add("linux","x86","i686-unknown-linux-gnu","ubuntu-latest")
+              if b(os.environ['A_ARM64']):   add("linux","arm64","aarch64-unknown-linux-gnu","ubuntu-latest")
+              if b(os.environ['A_RISCV']):   add("linux","riscv","riscv64gc-unknown-linux-gnu","ubuntu-latest")
+              if b(os.environ['A_MIPS64']):  add("linux","mips64","mips64-unknown-linux-gnuabi64","ubuntu-latest")
+              if b(os.environ['A_LOONG']):   add("linux","loong","loongarch64-unknown-linux-gnu","ubuntu-latest")
+          # Windows
+          if b(os.environ['P_WIN']):
+              if b(os.environ['A_X86_64']): add("windows","x86_64","x86_64-pc-windows-msvc","windows-latest")
+              if b(os.environ['A_X86']):    add("windows","x86","i686-pc-windows-msvc","windows-latest")
+              if b(os.environ['A_ARM64']):  add("windows","arm64","aarch64-pc-windows-msvc","windows-latest")
+          # macOS
+          if b(os.environ['P_MACOS']):
+              if b(os.environ['A_X86_64']): add("macos","x86_64","x86_64-apple-darwin","macos-latest")
+              if b(os.environ['A_ARM64']):  add("macos","arm64","aarch64-apple-darwin","macos-latest")
+          # Android
+          if b(os.environ['P_ANDROID']):
+              if b(os.environ['A_X86_64']): add("android","x86_64","x86_64-linux-android","ubuntu-latest","x86_64")
+              if b(os.environ['A_X86']):    add("android","x86","i686-linux-android","ubuntu-latest","x86")
+              if b(os.environ['A_ARM64']):  add("android","arm64","aarch64-linux-android","ubuntu-latest","arm64-v8a")
+          matrix = {"include": include}
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write("matrix=%s\n" % json.dumps(matrix))
+              f.write("have_jobs=%s\n" % ('true' if include else 'false'))
+          print(json.dumps(matrix, ensure_ascii=False, indent=2))
+          PY
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.have_jobs == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # ---------- Linux 交叉编译工具链 ----------
+      - name: Setup Linux cross toolchain
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-gnu)   sudo apt-get install -y gcc ;;
+            i686-unknown-linux-gnu)     sudo apt-get install -y gcc-multilib g++-multilib ;;
+            aarch64-unknown-linux-gnu)  sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu ;;
+            riscv64gc-unknown-linux-gnu) sudo apt-get install -y gcc-riscv64-linux-gnu g++-riscv64-linux-gnu ;;
+            mips64-unknown-linux-gnuabi64) sudo apt-get install -y gcc-mips64-linux-gnuabi64 g++-mips64-linux-gnuabi64 ;;
+            loongarch64-unknown-linux-gnu) sudo apt-get install -y gcc-loongarch64-linux-gnu g++-loongarch64-linux-gnu || true ;;
+          esac
+
+      # ---------- Android NDK：直接配置 target 的 cc，不用 cargo-ndk ----------
+      - name: Setup Android NDK toolchain
+        if: matrix.os == 'android'
+        shell: bash
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME}}"
+          echo "NDK=$NDK"
+          test -n "$NDK" || { echo "未找到 NDK"; exit 1; }
+          HOST_TAG="linux-x86_64"
+          case "${{ matrix.target }}" in
+            aarch64-linux-android)
+              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android29-clang"
+              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android29-clang++"
+              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
+            x86_64-linux-android)
+              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/x86_64-linux-android29-clang"
+              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/x86_64-linux-android29-clang++"
+              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
+            i686-linux-android)
+              CC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/i686-linux-android29-clang"
+              CXX="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/i686-linux-android29-clang++"
+              AR="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-ar" ;;
+          esac
+          echo "CC_${{ matrix.target }}=$CC"        >> "$GITHUB_ENV"
+          echo "CXX_${{ matrix.target }}=$CXX"      >> "$GITHUB_ENV"
+          echo "AR_${{ matrix.target }}=$AR"         >> "$GITHUB_ENV"
+          {
+            echo "CARGO_TARGET_$(echo ${{ matrix.target }} | tr 'a-z-' 'A-Z_')_LINKER=$CXX"
+          } >> "$GITHUB_ENV"
+          echo "链接器已设置: $CXX"
+
+      # ---------- Linux 链接器环境变量 ----------
+      - name: Setup Linux linker env
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          T="${{ matrix.target }}"
+          case "$T" in
+            x86_64-unknown-linux-gnu)    LINKER=x86_64-linux-gnu-gcc ;;
+            i686-unknown-linux-gnu)      LINKER=i686-linux-gnu-gcc ;;
+            aarch64-unknown-linux-gnu)   LINKER=aarch64-linux-gnu-gcc ;;
+            riscv64gc-unknown-linux-gnu) LINKER=riscv64-linux-gnu-gcc ;;
+            mips64-unknown-linux-gnuabi64) LINKER=mips64-linux-gnuabi64-gcc ;;
+            loongarch64-unknown-linux-gnu) LINKER=loongarch64-linux-gnu-gcc ;;
+          esac
+          KEY="CARGO_TARGET_$(echo "$T" | tr 'a-z-' 'A-Z_')_LINKER"
+          echo "${KEY}=${LINKER}" >> "$GITHUB_ENV"
+
+      # ---------- Windows arm64 需要 lld-link 支持 ----------
+      - name: Build
+        shell: bash
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.release }}" = "true" ]; then FLAGS="--release"; fi
+          echo "cargo build $FLAGS --target ${{ matrix.target }}"
+          cargo build $FLAGS --target "${{ matrix.target }}" --bins
+
+      # ---------- 打包 (Unix) ----------
+      - name: Package (Unix)
+        if: matrix.os != 'windows'
+        shell: bash
+        run: |
+          set -e
+          PROFILE="debug"; if [ "${{ inputs.release }}" = "true" ]; then PROFILE="release"; fi
+          OUT="target/${{ matrix.target }}/$PROFILE"
+          STAGE="mlbot-${{ matrix.os }}-${{ matrix.arch }}"
+          mkdir -p "$STAGE"
+          for bn in $BINS; do
+            [ -f "$OUT/$bn" ] && cp "$OUT/$bn" "$STAGE/"
+          done
+          tar -czf "$STAGE.tar.gz" "$STAGE"
+          echo "ASSET=$STAGE.tar.gz" >> "$GITHUB_ENV"
+
+      # ---------- 打包 (Windows) ----------
+      - name: Package (Windows)
+        if: matrix.os == 'windows'
+        shell: bash
+        run: |
+          set -e
+          PROFILE="debug"; if [ "${{ inputs.release }}" = "true" ]; then PROFILE="release"; fi
+          OUT="target/${{ matrix.target }}/$PROFILE"
+          STAGE="mlbot-${{ matrix.os }}-${{ matrix.arch }}"
+          mkdir -p "$STAGE"
+          for bn in $BINS; do
+            [ -f "$OUT/$bn.exe" ] && cp "$OUT/$bn.exe" "$STAGE/"
+          done
+          cd "$STAGE" && zip -r "../$STAGE.zip" . && cd ..
+          echo "ASSET=$STAGE.zip" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlbot-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: warn
