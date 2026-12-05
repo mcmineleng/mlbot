@@ -42,7 +42,9 @@ hyper-util = { version = "0.1", features = ["full"] }
 
 # OneBot v12 现成协议库（应用端反向 WS + Event/Action/Resp 类型），不手写协议
 # feature: websocket=正向/反向WS, app-obc=应用端OBC, http=HTTP通讯
-walle-core = { version = "0.9", default-features = false, features = ["websocket", "app-obc", "http"] }
+# 只用它的 OneBot v12 事件类型做校验/归一化，传输层自带（tokio-tungstenite），
+# 故不开 websocket/http feature。0.9 不存在，最新稳定为 0.7.4。
+walle-core = { version = "0.7.4", default-features = false }
 
 # unix-only：FD 上建 UDS / 进程信号
 [target.'cfg(unix)'.dependencies]
