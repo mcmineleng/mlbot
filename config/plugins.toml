@@ -1,0 +1,9 @@
+# 插件清单。dir 省略时取 id；最终目录 = plugins.dir / dir
+[[plugins]]
+id = "texttest"
+dir = "texttest"
+
+# 示例适配器：把交互式 CLI 的输入转成 OneBot v12 事件喂给主程序
+[[plugins]]
+id = "simple_adapter"
+dir = "simple_adapter"

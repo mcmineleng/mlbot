@@ -1,0 +1,8 @@
+[info]
+id = "simple_adapter"
+name = "简单交互适配器"
+author = "mcmineleng"
+desc = "交互式 CLI 输入 -> OneBot v12 事件，反向 WS 连入主程序"
+
+[run]
+command.start = "cargo run --release --manifest-path examples/simple_adapter/Cargo.toml"

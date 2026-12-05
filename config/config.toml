@@ -1,0 +1,31 @@
+# mlbot 主配置。所有 *.uri 均支持两种写法：
+#   单值:  connect.http.uri = "http://0.0.0.0:1234"
+#   多绑:  connect.http.uri = ["http://0.0.0.0:1234", "http://unix:/tmp/http.sock"]
+# 多绑时会监听全部地址；传给插件的 MLBOT_SOCKET 取该数组第一个地址。
+
+# HTTP 入口（Web/API 转发）。默认访问 / 返回空 200，除非有插件注册接管该路由。
+connect.http.uri = "http://0.0.0.0:1234"
+# connect.http.uri = "http://unix:/tmp/123.sock"
+# connect.http.uri = "http://unix:fd:12"
+
+# 万能 socket（插件控制/注册/事件/转发总线）。TCP 或 UDS 或 FD。
+connect.event.uri = "tcp://0.0.0.0:5000"
+# connect.event.uri = ["tcp://0.0.0.0:5000", "unix:/tmp/mlbot.sock"]
+# connect.event.uri = "unix:fd:11"
+
+# 反向 OneBot v12 WS：我们作为 WS 服务端，适配器主动连进来。
+connect.adapter.uri = "ws://0.0.0.0:3001"
+# connect.adapter.uri = "ws://unix:/tmp/adapter.sock"
+# connect.adapter.uri = "ws://unix:fd:13"
+
+# 插件目录（放各插件子目录的根）。相对路径基于 MLBOT_CONFIG。
+plugins.dir = "plugins"
+
+# 插件退出策略：先发此信号，超时未退则 SIGKILL。
+# 未配置时默认 "SIGTERM"。可选 SIGTERM / SIGINT / SIGKILL。
+plugins.exit = "SIGTERM"
+# 优雅退出等待秒数
+plugins.exit_timeout_secs = 5
+
+# 指令前缀（@机器人 也需要带前缀）
+command.prefix = "/"

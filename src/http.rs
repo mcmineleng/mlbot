@@ -1,0 +1,169 @@
+//! HTTP 入口：默认访问返回空 200；若路径被插件注册（http 能力），
+//! 则通过万能 socket 把请求以 NDJSON 转发给插件，用唯一 id 关联回包。
+//! 复用同一 http.uri 配置，WS 升级也走这里（见 ws.rs）。
+
+use std::net::SocketAddr;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::any;
+use axum::Router;
+use base64::Engine as _;
+
+use crate::bus::Bus;
+use crate::net::HttpListener;
+use crate::ws;
+use crate::proto::{Envelope, HttpRequest};
+
+#[derive(Clone)]
+struct AppState {
+    bus: Bus,
+    local: String,
+}
+
+/// 启动所有 HTTP 监听（可能多个端点）。每个端点一个 axum 服务。
+pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
+    let local = se.as_socket_str();
+    let state = AppState { bus, local };
+    let app = Router::new()
+        .fallback(any(fallback_handler))
+        .with_state(state);
+
+    let listener = crate::net::listen_http(se)?;
+    match listener {
+        HttpListener::Tcp(l) => {
+            axum::serve(l, app).await?;
+        }
+        HttpListener::Unix(l) => {
+            axum::serve(l, app).await?;
+        }
+    }
+    let _: Option<SocketAddr> = None;
+    Ok(())
+}
+
+/// 兜底：查路由表。命中则转发给插件；否则返回空 200。
+async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    // WS 升级请求：若该路径被 ws 插件注册，交由 ws 模块处理（此处仅占位标识）
+    if is_ws_upgrade(req.headers()) {
+        if let Some(owner) = st.bus.lookup_ws(&path) {
+            let (mut parts, body) = req.into_parts();
+            let ws = match axum::extract::ws::WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+                Ok(w) => w,
+                Err(_) => return bad_request(),
+            };
+            if !body.is_end_stream() {
+                return bad_request();
+            }
+            let req2 = Request::from_parts(parts, body);
+            let peer = req2
+                .headers()
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("ws-client")
+                .to_string();
+            tracing::info!("WS 升级转发 {} -> {}", path, owner);
+            return ws.on_upgrade(move |socket| ws::proxy_connection(st, owner, path, peer, socket));
+        }
+    }
+
+    let owner = match st.bus.lookup_http(&path) {
+        Some(o) => o,
+        None => {
+            // 默认：空 200
+            return Response::builder()
+                .status(StatusCode::OK)
+                .body(Body::empty())
+                .unwrap();
+        }
+    };
+
+    // 收集请求
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024).await.unwrap_or_default();
+    let body_b64 = if bytes.is_empty() {
+        None
+    } else {
+        Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
+    };
+    let headers: Vec<(String, String)> = parts
+        .headers
+        .iter()
+        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+        .collect();
+
+    let id = Envelope::new_id();
+    let rx = st.bus.await_response(id.clone());
+    let peer = parts
+        .headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http-client")
+        .to_string();
+
+    let ok = st
+        .bus
+        .send_to(
+            &owner,
+            Envelope::HttpRequest(HttpRequest {
+                r#type: "http_request".into(),
+                id,
+                method: parts.method.as_str().to_string(),
+                path,
+                query: parts.uri.query().map(|q| q.to_string()),
+                headers,
+                body_b64,
+                peer,
+                local: st.local.clone(),
+            }),
+        )
+        .await;
+
+    if !ok {
+        return Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::from("plugin unavailable"))
+            .unwrap();
+    }
+
+    // 等待插件回包（带超时）
+    match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+        Ok(Ok(Envelope::HttpResponse(resp))) => {
+            let mut b = Response::builder().status(resp.status);
+            if let Some(hm) = b.headers_mut() {
+                for (k, v) in resp.headers {
+                    if let (Ok(name), Ok(val)) = (k.parse::<axum::http::header::HeaderName>(), v.parse::<axum::http::header::HeaderValue>()) {
+                        hm.insert(name, val);
+                    }
+                }
+            }
+            let body = resp
+                .body_b64
+                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+                .unwrap_or_default();
+            b.body(Body::from(body)).unwrap()
+        }
+        _ => Response::builder()
+            .status(StatusCode::GATEWAY_TIMEOUT)
+            .body(Body::empty())
+            .unwrap(),
+    }
+}
+
+fn bad_request() -> Response {
+    Response::builder()
+        .status(StatusCode::BAD_REQUEST)
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn is_ws_upgrade(h: &HeaderMap) -> bool {
+    h.get(axum::http::header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false)
+}
+
