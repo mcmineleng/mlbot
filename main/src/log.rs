@@ -12,7 +12,9 @@
 //! - 框架日志的 `msg` 由框架自己渲染（JSON 里不输出 msg）；
 //! - 插件日志只有插件知道该渲染成什么文本，故插件必须带 `msg`，框架原样转发/渲染。
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -385,6 +387,122 @@ fn json_val(v: impl Into<Value>) -> Value {
     v.into()
 }
 
+// ---------- 历史日志环形缓冲（供框架通信 socket 的 log_query 接口查询） ----------
+
+/// 最多保留的历史条数（超出丢弃最旧）。
+const RING_CAP: usize = 2000;
+
+/// 以**插入顺序（≈时间正序）**保存的历史日志。存的是 --json 同款结构的对象，
+/// 框架日志也会补上 `msg`（用 Ev::text 渲染）与 `target`，方便接口直接返回。
+static RING: RwLock<VecDeque<Value>> = RwLock::new(VecDeque::new());
+
+fn ring_push(entry: Value) {
+    if let Ok(mut guard) = RING.write() {
+        if guard.len() >= RING_CAP {
+            guard.pop_front();
+        }
+        guard.push_back(entry);
+    }
+}
+
+/// 组装一条落地日志对象（--json 同款：time/level/source/target[/target_text]/msg/data）。
+/// 框架事件没有 msg，这里用其文本渲染补上，保证接口返回的每条都带 msg。
+fn entry_obj(time: String, lvl: Level, source: &str, target: &str, target_text: Option<&str>, msg: Option<&str>, data: Map<String, Value>) -> Value {
+    let mut m = Map::new();
+    m.insert("time".into(), Value::String(time));
+    m.insert("level".into(), Value::String(lvl.as_str().into()));
+    m.insert("source".into(), Value::String(source.into()));
+    m.insert("target".into(), Value::String(target.into()));
+    if let Some(tt) = target_text {
+        if !tt.is_empty() {
+            m.insert("target_text".into(), Value::String(tt.into()));
+        }
+    }
+    if let Some(msg) = msg {
+        m.insert("msg".into(), Value::String(msg.into()));
+    }
+    m.insert("data".into(), Value::Object(data));
+    Value::Object(m)
+}
+
+/// 日志查询参数（由 proto::LogQuery 转来，避免 log 反向依赖 proto）。
+#[derive(Debug, Clone, Default)]
+pub struct LogFilter {
+    pub latest: Option<usize>,
+    pub earliest: Option<usize>,
+    pub from: Option<usize>,
+    pub to: Option<usize>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub min_level: Option<String>,
+    pub source: Option<String>,
+    pub target: Option<String>,
+    pub asc: bool,
+}
+
+fn level_ge(entry_level: &str, min: &str) -> bool {
+    let rank = |s: &str| match s {
+        "debug" => 0,
+        "info" => 1,
+        "warn" => 2,
+        "error" => 3,
+        _ => 1,
+    };
+    rank(entry_level) >= rank(min)
+}
+
+/// 按过滤条件查询历史日志，返回符合 --json 格式的条目数组。
+/// 顺序：先按时间正序编号，做区间/时间/级别/来源/target 过滤，再按 asc 决定正序或倒序。
+pub fn query_logs(f: &LogFilter) -> Vec<Value> {
+    let guard = match RING.read() {
+        Ok(g) => g,
+        Err(_) => return Vec::new(),
+    };
+    // 时间正序（VecDeque 本身就是插入顺序）
+    let mut items: Vec<Value> = guard.iter().cloned().collect();
+    drop(guard);
+
+    // 过滤：since / until（RFC3339 字符串可直接字典序比较，同格式同长度前提下可靠）
+    if let Some(since) = f.since.as_deref() {
+        items.retain(|v| v.get("time").and_then(|t| t.as_str()).map(|t| t >= since).unwrap_or(false));
+    }
+    if let Some(until) = f.until.as_deref() {
+        items.retain(|v| v.get("time").and_then(|t| t.as_str()).map(|t| t <= until).unwrap_or(false));
+    }
+    if let Some(min) = f.min_level.as_deref() {
+        items.retain(|v| v.get("level").and_then(|l| l.as_str()).map(|l| level_ge(l, min)).unwrap_or(false));
+    }
+    if let Some(src) = f.source.as_deref() {
+        items.retain(|v| v.get("source").and_then(|s| s.as_str()) == Some(src));
+    }
+    if let Some(tgt) = f.target.as_deref() {
+        items.retain(|v| v.get("target").and_then(|t| t.as_str()) == Some(tgt));
+    }
+
+    // 下标区间 [from, to]（在时间正序、过滤后的序列上取）
+    if f.from.is_some() || f.to.is_some() {
+        let start = f.from.unwrap_or(0);
+        let end = f.to.unwrap_or(items.len().saturating_sub(1));
+        let n = items.len();
+        let start = start.min(n);
+        let end = end.min(n.saturating_sub(1)).max(start);
+        items = items[start..=end].to_vec();
+    } else if let Some(n) = f.earliest {
+        items.truncate(n.min(items.len()));
+    } else {
+        let n = f.latest.unwrap_or(crate::proto::DEFAULT_LOG_LIMIT);
+        if items.len() > n {
+            let split = items.len() - n;
+            items = items.split_off(split);
+        }
+    }
+
+    if !f.asc {
+        items.reverse();
+    }
+    items
+}
+
 /// 生成 RFC3339 时间戳（亚秒 2 位厘秒）。
 /// 用 chrono 的 `Local::now()` 读系统本地时区（含 DST），全平台通用：
 /// Windows 走 Win32 API、Linux/macOS/BSD 走 localtime_r/iana-time-zone。
@@ -464,7 +582,8 @@ pub fn emit(ev: Ev) {
     if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
         print_text(&local_now_text(), lvl, ev.target_zh(), &ev.text());
     }
-    if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
+    let json_mode = mode == Mode::Json as u8 || mode == Mode::Both as u8;
+    if json_mode {
         let entry = LogEntry {
             time: iso_now(),
             level: lvl,
@@ -476,6 +595,11 @@ pub fn emit(ev: Ev) {
         };
         print_json(&entry);
     }
+    // 无论何种模式都留历史：补上 msg（框架文本渲染）后入环。
+    // JSON 模式用带时区的 iso 时间（与 --json 输出一致），文本模式用本地时间文本。
+    let time = if json_mode { iso_now() } else { local_now_text() };
+    let obj = entry_obj(time, lvl, FRAMEWORK_SOURCE, ev.target(), None, Some(&ev.text()), ev.data());
+    ring_push(obj);
 }
 
 /// 渲染一条来自插件的日志（经万能 socket 收到）。插件已带 msg。
@@ -499,6 +623,17 @@ pub fn emit_plugin(mut entry: LogEntry) {
     if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
         print_json(&entry);
     }
+    // 入环（插件已带 msg / target_text）
+    let obj = entry_obj(
+        entry.time.clone(),
+        entry.level,
+        &entry.source,
+        &entry.target,
+        entry.target_text.as_deref(),
+        entry.msg.as_deref(),
+        entry.data.clone(),
+    );
+    ring_push(obj);
 }
 
 /// 安装 panic hook：任何 panic（含 TCP/UDS 绑定、各种奇怪原因）都按与框架日志相同的

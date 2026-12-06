@@ -168,6 +168,30 @@ async fn handle_conn(
                         let _ = tx.send(Envelope::WsClose(c)).await;
                     }
                 }
+                Envelope::LogQuery(q) => {
+                    use crate::log::{self, LogFilter};
+                    let flt = LogFilter {
+                        latest: q.latest,
+                        earliest: q.earliest,
+                        from: q.from,
+                        to: q.to,
+                        since: q.since.clone(),
+                        until: q.until.clone(),
+                        min_level: q.min_level.clone(),
+                        source: q.source.clone(),
+                        target: q.target.clone(),
+                        asc: q.asc,
+                    };
+                    let logs = log::query_logs(&flt);
+                    let total = logs.len();
+                    let resp = crate::proto::LogQueryResp {
+                        r#type: "log_query_resp".into(),
+                        id: q.id.clone(),
+                        ok: true,
+                        data: serde_json::json!({ "logs": logs, "count": total }),
+                    };
+                    let _ = out.send(Envelope::LogQueryResp(resp)).await;
+                }
                 Envelope::Event(ev) => {
                     // 适配器插件投递平台事件 -> 分发指令
                     let bus2 = bus.clone();

@@ -186,6 +186,54 @@ pub struct ActionResponse {
     pub data: serde_json::Value,
 }
 
+/// 插件 -> 主程序：查询框架运行历史日志（在框架通信 socket 上直接收发）。
+/// 各筛选字段均可选；不传任何筛选则返回最近 [`DEFAULT_LOG_LIMIT`] 条。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogQuery {
+    pub r#type: String, // log_query
+    pub id: String,     // 关联 id，回包原样带回
+    /// 取最近 N 条（与 earliest / range 互斥，优先级：range > earliest > latest）
+    #[serde(default)]
+    pub latest: Option<usize>,
+    /// 取最远（最早）N 条
+    #[serde(default)]
+    pub earliest: Option<usize>,
+    /// 按时间排序后的下标区间 [from, to]（含端点，0 基；to 省略则到末尾）
+    #[serde(default)]
+    pub from: Option<usize>,
+    #[serde(default)]
+    pub to: Option<usize>,
+    /// 时间范围（RFC3339，与日志 time 同格式；since 含、until 含）
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    /// 最低级别过滤：debug/info/warn/error（含该级别及以上）
+    #[serde(default)]
+    pub min_level: Option<String>,
+    /// 精确来源过滤（框架为 mlbot，插件为其 id）
+    #[serde(default)]
+    pub source: Option<String>,
+    /// target 精确过滤
+    #[serde(default)]
+    pub target: Option<String>,
+    /// 排序：true 为时间正序（旧→新），默认 false 为倒序（新→旧）
+    #[serde(default)]
+    pub asc: bool,
+}
+
+pub const DEFAULT_LOG_LIMIT: usize = 50;
+
+/// 主程序 -> 插件：日志查询回包。`data.logs` 为日志条目数组（--json 同款结构，含 msg/target）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogQueryResp {
+    pub r#type: String, // log_query_resp
+    pub id: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
 /// 万能 socket 上流转的顶层信封；用 r#type 区分。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -202,6 +250,10 @@ pub enum Envelope {
     Event(EventDeliver),
     Action(ActionCall),
     ActionResponse(ActionResponse),
+    /// 插件 -> 主程序：查询历史日志
+    LogQuery(LogQuery),
+    /// 主程序 -> 插件：日志查询回包
+    LogQueryResp(LogQueryResp),
     /// 插件 -> 主程序：一条结构化日志（载荷即 crate::log::LogEntry 的 JSON）。
     Log(crate::log::LogEntry),
 }
