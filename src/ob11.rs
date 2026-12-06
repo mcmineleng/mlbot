@@ -46,7 +46,7 @@ pub async fn run_adapter(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()
 
 async fn run_reverse_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()> {
     match &spec.ep.ep {
-        Endpoint::Tcp { host, port } => {
+        Endpoint::Tcp { host, port, .. } => {
             let addr = format!("{host}:{port}");
             let l = tokio::net::TcpListener::bind(&addr).await?;
             tracing::info!("OneBot v11 反向 WS 监听 {}", spec.uri_full);
@@ -234,8 +234,9 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
     loop {
         // 每个传输分支自行完成握手并进入 conn_loop，避免不同 ws 类型在 match 中汇合
         let res = match &spec.ep.ep {
-            Endpoint::Tcp { host, port } => {
-                let url = format!("ws://{host}:{port}");
+            Endpoint::Tcp { host, port, path } => {
+                let path = path.as_deref().unwrap_or("");
+                let url = format!("ws://{host}:{port}{path}");
                 tracing::info!("OneBot v11 正向 WS 连接 {}", spec.uri_full);
                 let req = build_req(url)?;
                 match tokio_tungstenite::connect_async(req).await {

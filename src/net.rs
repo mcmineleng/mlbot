@@ -51,7 +51,7 @@ impl Stream {
 /// 依据端点建立监听器。若 unix path 已存在则先删除 socket 文件（仅 Unix 有意义）。
 pub fn listen(ep: &Endpoint) -> anyhow::Result<Listener> {
     Ok(match ep {
-        Endpoint::Tcp { host, port } => {
+        Endpoint::Tcp { host, port, .. } => {
             let std_l = std::net::TcpListener::bind((host.as_str(), *port))?;
             std_l.set_nonblocking(true)?;
             Listener::Tcp(TcpListener::from_std(std_l)?)
@@ -77,7 +77,7 @@ pub enum HttpListener {
 
 pub fn listen_http(se: &SchemeEndpoint) -> anyhow::Result<HttpListener> {
     Ok(match &se.ep {
-        Endpoint::Tcp { host, port } => {
+        Endpoint::Tcp { host, port, .. } => {
             let std_l = std::net::TcpListener::bind((host.as_str(), *port))?;
             std_l.set_nonblocking(true)?;
             HttpListener::Tcp(TcpListener::from_std(std_l)?)

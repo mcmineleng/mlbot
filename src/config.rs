@@ -9,8 +9,8 @@ use serde::Deserialize;
 /// 一个监听/连接端点，由 uri 字符串解析而来。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    /// tcp://host:port
-    Tcp { host: String, port: u16 },
+    /// tcp://host:port ，可带应用层路径（如 OneBot WS 的 /onebot/v11/ws）
+    Tcp { host: String, port: u16, path: Option<String> },
     /// Unix: 路径形式。
     /// Unix 平台为 /abs/path；Windows 平台为具名 UDS 路径，
     /// 允许 unix:C:/xxx 或 unix:C:\xxx（反斜杠也会归一化为 /）。
@@ -68,7 +68,7 @@ impl SchemeEndpoint {
     /// tcp -> tcp://host:port ; unix -> unix:/path ; fd -> unix:fd:N
     pub fn as_socket_str(&self) -> String {
         match &self.ep {
-            Endpoint::Tcp { host, port } => format!("tcp://{}:{}", host, port),
+            Endpoint::Tcp { host, port, .. } => format!("tcp://{}:{}", host, port),
             Endpoint::Unix { path } => format!("unix:{}", path),
             #[cfg(unix)]
             Endpoint::Fd { fd } => format!("unix:fd:{}", fd),
@@ -170,10 +170,15 @@ fn normalize_path(s: &str) -> String {
 }
 
 fn parse_tcp(rest: &str) -> anyhow::Result<Endpoint> {
-    let (host, port) = rest
+    // 允许尾随应用层路径：host:port/path... （如 ws://127.0.0.1:6700/onebot/v11/ws）
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], Some(rest[i..].to_string())),
+        None => (rest, None),
+    };
+    let (host, port) = authority
         .rsplit_once(':')
         .ok_or_else(|| anyhow::anyhow!("tcp 地址缺少端口: {}", rest))?;
-    Ok(Endpoint::Tcp { host: host.to_string(), port: port.parse()? })
+    Ok(Endpoint::Tcp { host: host.to_string(), port: port.parse()?, path })
 }
 
 fn parse_unix_or_fd(rest: &str, base: &Path) -> anyhow::Result<Endpoint> {
