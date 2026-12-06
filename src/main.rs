@@ -62,6 +62,7 @@ fn log_use_color() -> bool {
 
 fn main() {
     let flags = Flags::parse();
+    hide_ctrl_c_echo();
     log::init(flags.json, flags.json_log, log_use_color(), log::level_from_env());
     // 任何 panic 也按同样格式输出（JSON / 文本都支持）。
     log::install_panic_hook();
@@ -139,6 +140,42 @@ async fn run(_flags: Flags) -> anyhow::Result<()> {
     pm.shutdown_all().await;
     Ok(())
 }
+
+/// stdin 是 TTY 时清掉 termios 的 ECHOCTL：按 Ctrl+C 不再向终端回显 `^C`。
+/// 保留 ISIG，Ctrl+C 仍正常产生 SIGINT 触发优雅退出；退出时恢复原终端设置。
+/// 非 TTY（管道/重定向）取不到属性时直接返回，不做任何事。
+#[cfg(unix)]
+fn hide_ctrl_c_echo() {
+    use std::os::unix::io::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut termios) != 0 {
+            return;
+        }
+        let orig = termios;
+        termios.c_lflag &= !libc::ECHOCTL; // 关控制字符回显，保留 ISIG
+        if libc::tcsetattr(fd, libc::TCSANOW, &termios) == 0 {
+            ORIG_TERMIOS.lock().unwrap().replace(orig);
+            libc::atexit(restore_termios);
+        }
+    }
+}
+
+#[cfg(unix)]
+static ORIG_TERMIOS: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+extern "C" fn restore_termios() {
+    unsafe {
+        if let Some(orig) = ORIG_TERMIOS.lock().unwrap().as_ref() {
+            let _ = libc::tcsetattr(0, libc::TCSANOW, orig);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn hide_ctrl_c_echo() {}
 
 #[cfg(unix)]
 async fn shutdown_signal() {
