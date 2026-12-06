@@ -33,7 +33,7 @@ pub(crate) struct AppState {
 /// 该 builder 自动处理 HTTP/1.1 升级，故 WS 路由在 UDS 上同样生效。
 pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
     let local = se.as_socket_str();
-    let state = AppState { bus, local };
+    let state = AppState { bus, local: local.clone() };
     let app = Router::new()
         .fallback(any(fallback_handler))
         .with_state(state);

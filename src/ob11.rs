@@ -22,13 +22,11 @@ use std::sync::Arc;
 use anyhow::bail;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
-use tokio_tungstenite::WebSocketStream;
 
 use crate::bus::Bus;
 use crate::config::{AdapterSpec, Endpoint};
