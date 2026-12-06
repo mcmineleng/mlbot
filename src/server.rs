@@ -2,9 +2,9 @@
 //! 负责：插件注册、HTTP/WS 回包关联、action 响应回收、事件广播入口。
 
 use crate::log;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::bus::Bus;
 use crate::codec;
@@ -12,28 +12,56 @@ use crate::config::SchemeEndpoint;
 use crate::net::Listener;
 use crate::proto::{Envelope, RegisterOk};
 
-pub async fn serve(se: &SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
+/// 启动框架通信 Socket 监听。
+/// `cancel` 触发时（SIGHUP 重载 / 退出）停止 accept、关闭所有已连接插件、
+/// 并通过 drop listener 取消绑定（释放 socket 文件/端口）。
+/// `conns` 用于把每个已接受连接的 AbortHandle 上报给调用方，便于统一关闭。
+pub async fn serve(
+    se: &SchemeEndpoint,
+    bus: Bus,
+    mut cancel: oneshot::Receiver<()>,
+    conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+) -> anyhow::Result<()> {
     let listener = crate::net::listen(&se.ep)?;
-    log::emit(log::Ev::UniversalListen { uri: se.as_socket_str() });
+    let uri = se.as_socket_str();
+    log::emit(log::Ev::UniversalListen { uri: uri.clone() });
     loop {
-        let (stream, _) = match &listener {
-            Listener::Tcp(l) => {
-                let (s, p) = l.accept().await?;
-                (crate::net::Stream::Tcp(s), Some(p.to_string()))
+        tokio::select! {
+            _ = &mut cancel => {
+                // 关闭所有已连接插件，再 drop listener 完成解绑
+                for h in conns.lock().unwrap().drain(..) {
+                    h.abort();
+                }
+                log::emit(log::Ev::UniversalClose { uri });
+                return Ok(());
             }
-            Listener::Unix(l) => {
-                let (s, _) = l.accept().await?;
-                (crate::net::Stream::Unix(s), None)
+            accepted = accept_one(&listener) => {
+                let (stream, _) = accepted?;
+                let bus = bus.clone();
+                let peer = stream_peer(&stream);
+                let h = tokio::spawn(async move {
+                    if let Err(e) = handle_conn(stream, bus, peer).await {
+                        log::emit(log::Ev::PluginConnEnd { reason: e.to_string() });
+                    }
+                }).abort_handle();
+                conns.lock().unwrap().push(h);
             }
-        };
-        let bus = bus.clone();
-        let peer = stream_peer(&stream);
-        tokio::spawn(async move {
-            if let Err(e) = handle_conn(stream, bus, peer).await {
-                log::emit(log::Ev::PluginConnEnd { reason: e.to_string() });
-            }
-        });
+        }
     }
+}
+
+/// 单次 accept 的 async 封装，便于放进 tokio::select! 分支。
+async fn accept_one(listener: &Listener) -> anyhow::Result<(crate::net::Stream, Option<String>)> {
+    Ok(match listener {
+        Listener::Tcp(l) => {
+            let (s, p) = l.accept().await?;
+            (crate::net::Stream::Tcp(s), Some(p.to_string()))
+        }
+        Listener::Unix(l) => {
+            let (s, _) = l.accept().await?;
+            (crate::net::Stream::Unix(s), None)
+        }
+    })
 }
 
 fn stream_peer(_s: &crate::net::Stream) -> String {

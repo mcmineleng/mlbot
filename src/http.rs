@@ -16,6 +16,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoConn;
 use tower::ServiceExt as _;
 
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
 use crate::bus::Bus;
 use crate::net::HttpListener;
 use crate::proto::{Envelope, HttpRequest};
@@ -27,11 +30,18 @@ pub(crate) struct AppState {
     pub(crate) local: String,
 }
 
-/// 启动所有 HTTP 监听（可能多个端点）。每个端点一个 axum 服务。
+/// 启动一个 HTTP/WS 监听端点。
+/// `cancel` 触发时（SIGHUP 重载 / 退出）停止 accept、关闭已连接、drop listener 解绑。
+/// `conns` 上报每个连接的 AbortHandle 便于统一关闭。
 /// 同时支持普通 HTTP 路由与 WS 升级（见 fallback_handler 的 is_ws_upgrade 分支）：
-/// TCP 走 axum::serve；UDS/FD 走 hyper-util 手动 accept + serve_connection_with_upgrades，
+/// TCP 走 axum::serve + graceful_shutdown；UDS/FD 走 hyper-util 手动 accept + serve_connection_with_upgrades，
 /// 该 builder 自动处理 HTTP/1.1 升级，故 WS 路由在 UDS 上同样生效。
-pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
+pub async fn serve(
+    se: &crate::config::SchemeEndpoint,
+    bus: Bus,
+    cancel: oneshot::Receiver<()>,
+    conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+) -> anyhow::Result<()> {
     let local = se.as_socket_str();
     let state = AppState { bus, local: local.clone() };
     let app = Router::new()
@@ -42,32 +52,60 @@ pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Resu
     match listener {
         HttpListener::Tcp(l) => {
             log::emit(log::Ev::HttpListen { uri: local.clone() });
-            axum::serve(l, app).await?;
+            // axum 的 graceful_shutdown：cancel 触发后停止接收新连接、等存量收尾
+            let shutdown = async move {
+                let _ = cancel.await;
+                for h in conns.lock().unwrap().drain(..) {
+                    h.abort();
+                }
+            };
+            if let Err(e) = axum::serve(l, app)
+                .with_graceful_shutdown(shutdown)
+                .await
+            {
+                // 取消导致的关闭不算错误，其余上抛
+                return Err(e.into());
+            }
+            log::emit(log::Ev::HttpClose { uri: local });
         }
         HttpListener::Unix(l) => {
             log::emit(log::Ev::HttpListen { uri: local.clone() });
+            let mut cancel = cancel;
             loop {
-                let (stream, _peer) = l.accept().await?;
-                let app = app.clone();
-                tokio::spawn(async move {
-                    let io = TokioIo::new(stream);
-                    // 每连接一个 service_fn：把 hyper 的 Incoming body 交给 axum Router。
-                    // axum Router 对请求 body 泛型，Incoming 满足其 HttpBody 约束，无需转码。
-                    let svc = service_fn(move |req| {
-                        let app = app.clone();
-                        async move { app.oneshot(req).await }
-                    });
-                    if let Err(e) = AutoConn::new(TokioExecutor::new())
-                        .serve_connection_with_upgrades(io, svc)
-                        .await
-                    {
-                        // 客户端断连/协议错误属常态，仅 debug 级记录，不打断监听循环
-                        log::emit(log::Ev::HttpConnError {
-                            local: "unix".to_string(),
-                            reason: e.to_string(),
-                        });
+                tokio::select! {
+                    _ = &mut cancel => {
+                        for h in conns.lock().unwrap().drain(..) {
+                            h.abort();
+                        }
+                        log::emit(log::Ev::HttpClose { uri: local });
+                        return Ok(());
                     }
-                });
+                    accepted = l.accept() => {
+                        let (stream, _peer) = accepted?;
+                        let app = app.clone();
+                        let conns = conns.clone();
+                        let h = tokio::spawn(async move {
+                            let io = TokioIo::new(stream);
+                            // 每连接一个 service_fn：把 hyper 的 Incoming body 交给 axum Router。
+                            // axum Router 对请求 body 泛型，Incoming 满足其 HttpBody 约束，无需转码。
+                            let svc = service_fn(move |req| {
+                                let app = app.clone();
+                                async move { app.oneshot(req).await }
+                            });
+                            if let Err(e) = AutoConn::new(TokioExecutor::new())
+                                .serve_connection_with_upgrades(io, svc)
+                                .await
+                            {
+                                // 客户端断连/协议错误属常态，仅记录，不打断监听循环
+                                log::emit(log::Ev::HttpConnError {
+                                    local: "unix".to_string(),
+                                    reason: e.to_string(),
+                                });
+                            }
+                        }).abort_handle();
+                        conns.lock().unwrap().push(h);
+                    }
+                }
             }
         }
     }

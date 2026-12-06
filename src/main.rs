@@ -14,7 +14,10 @@ mod proto;
 mod server;
 mod ws;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::oneshot;
 
 /// 命令行开关（解析自 std::env::args，不引第三方 clap）。
 struct Flags {
@@ -73,12 +76,105 @@ fn main() {
     }
 }
 
+/// 一个被托管的监听端点：cancel_tx drop 即触发对应 serve 任务收尾（关连接+解绑）。
+struct Managed {
+    _cancel: oneshot::Sender<()>,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+/// 监听端点集合，按 URI 去重。SIGHUP 重载时做 diff：
+/// 相同的保留不动；新增的绑定；消失的关连接并解绑。
+struct ListenerSet {
+    event: HashMap<String, Managed>,
+    http: HashMap<String, Managed>,
+}
+
+impl ListenerSet {
+    fn new() -> Self {
+        Self { event: HashMap::new(), http: HashMap::new() }
+    }
+
+    /// 依据新配置 reconcile：返回 (新增事件端点数, 新增HTTP端点数, 移除数)。
+    fn reconcile(&mut self, cfg: &config::Config, bus: &bus::Bus) -> (usize, usize, usize) {
+        let mut added_ev = 0usize;
+        let mut added_http = 0usize;
+        let mut removed = 0usize;
+
+        // ---- 框架通信 Socket ----
+        let want_ev: HashMap<String, config::SchemeEndpoint> =
+            cfg.event.iter().map(|se| (se.as_socket_str(), se.clone())).collect();
+        // 移除：旧有新无
+        let gone_ev: Vec<String> = self.event.keys().filter(|k| !want_ev.contains_key(*k)).cloned().collect();
+        for uri in gone_ev {
+            if let Some(m) = self.event.remove(&uri) {
+                drop(m._cancel); // 触发 serve 收尾
+                m._task.abort();
+                removed += 1;
+            }
+        }
+        // 新增/保持：新有旧无才绑定
+        for (uri, se) in &want_ev {
+            if self.event.contains_key(uri) {
+                continue;
+            }
+            let bus = bus.clone();
+            let se = se.clone();
+            let (tx, rx) = oneshot::channel();
+            let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
+            let task = tokio::spawn(async move {
+                if let Err(e) = server::serve(&se, bus, rx, conns).await {
+                    log::emit(log::Ev::UniversalListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
+                }
+            });
+            self.event.insert(uri.clone(), Managed { _cancel: tx, _task: task });
+            added_ev += 1;
+        }
+
+        // ---- HTTP / WS ----
+        let want_http: HashMap<String, config::SchemeEndpoint> =
+            cfg.http.iter().map(|se| (se.as_socket_str(), se.clone())).collect();
+        let gone_http: Vec<String> = self.http.keys().filter(|k| !want_http.contains_key(*k)).cloned().collect();
+        for uri in gone_http {
+            if let Some(m) = self.http.remove(&uri) {
+                drop(m._cancel);
+                m._task.abort();
+                removed += 1;
+            }
+        }
+        for (uri, se) in &want_http {
+            if self.http.contains_key(uri) {
+                continue;
+            }
+            let bus = bus.clone();
+            let se = se.clone();
+            let (tx, rx) = oneshot::channel();
+            let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
+            let task = tokio::spawn(async move {
+                if let Err(e) = http::serve(&se, bus, rx, conns).await {
+                    log::emit(log::Ev::HttpListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
+                }
+            });
+            self.http.insert(uri.clone(), Managed { _cancel: tx, _task: task });
+            added_http += 1;
+        }
+
+        (added_ev, added_http, removed)
+    }
+
+    /// 退出时关闭所有监听（关连接 + 解绑）。
+    fn close_all(self) {
+        for (_, m) in self.event.into_iter().chain(self.http.into_iter()) {
+            drop(m._cancel);
+            m._task.abort();
+        }
+    }
+}
+
 #[tokio::main]
 async fn run(_flags: Flags) -> anyhow::Result<()> {
 
-    let cfg = Arc::new(config::Config::load()?);
-    // 传给插件的 MLBOT_SOCKET 环境变量
-    std::env::set_var("MLBOT_SOCKET", &cfg.mlbot_socket);
+    let mut cfg = config::Config::load()?;
+    apply_cfg_side_effects(&cfg);
     log::emit(log::Ev::Boot {
         mlbot_socket: cfg.mlbot_socket.clone(),
         plugins_dir: cfg.plugins_dir.display().to_string(),
@@ -87,36 +183,13 @@ async fn run(_flags: Flags) -> anyhow::Result<()> {
     let bus = bus::Bus::new();
     bus.set_command_prefix(cfg.command_prefix.clone());
 
-    // 万能 socket（可多绑）
-    for se in &cfg.event {
-        let bus = bus.clone();
-        let se = se.clone();
-        tokio::spawn(async move {
-            if let Err(e) = server::serve(&se, bus).await {
-                log::emit(log::Ev::UniversalListenFailed {
-                    uri: se.as_socket_str(),
-                    reason: e.to_string(),
-                });
-            }
-        });
-    }
-
-    // HTTP/WS 入口（可多绑；同一入口同时承载 WS 转发）
-    for se in &cfg.http {
-        let bus = bus.clone();
-        let se = se.clone();
-        tokio::spawn(async move {
-            if let Err(e) = http::serve(&se, bus).await {
-                log::emit(log::Ev::HttpListenFailed {
-                    uri: se.as_socket_str(),
-                    reason: e.to_string(),
-                });
-            }
-        });
-    }
+    // 首次绑定监听端点
+    let mut listeners = ListenerSet::new();
+    listeners.reconcile(&cfg, &bus);
 
     // OneBot v11 适配器：type=server 反向 WS（监听，可被多适配器连入）；
     // type=client 正向 WS（主动连出）。uri 必须含应用层协议头，日志打完整 uri。
+    // 注：适配器生命周期不纳入 SIGHUP 热重载范围。
     for spec in &cfg.adapter {
         let bus = bus.clone();
         let spec = spec.clone();
@@ -135,11 +208,38 @@ async fn run(_flags: Flags) -> anyhow::Result<()> {
     let pm = plugin::PluginManager::new(cfg.mlbot_socket.clone(), cfg.exit_signal.clone(), cfg.exit_timeout_secs, cfg.plugin_shell.clone());
     pm.start_all(&cfg.base_dir, &cfg.plugins_dir).await?;
 
-    // 等待退出信号
-    shutdown_signal().await;
-    log::emit(log::Ev::ShutdownSignal);
-    pm.shutdown_all().await;
-    Ok(())
+    // 主循环：等退出信号 or SIGHUP 热重载
+    loop {
+        match wait_signal().await {
+            Signal::Shutdown => {
+                log::emit(log::Ev::ShutdownSignal);
+                listeners.close_all();
+                pm.shutdown_all().await;
+                return Ok(());
+            }
+            Signal::Reload => {
+                match config::Config::load() {
+                    Ok(new_cfg) => {
+                        let (a_ev, a_http, removed) = listeners.reconcile(&new_cfg, &bus);
+                        apply_cfg_side_effects(&new_cfg);
+                        bus.set_command_prefix(new_cfg.command_prefix.clone());
+                        cfg = new_cfg;
+                        log::emit(log::Ev::Reload {
+                            reason: format!("事件端点 +{a_ev}，HTTP 端点 +{a_http}，移除 {removed}；前缀已更新"),
+                        });
+                    }
+                    Err(e) => {
+                        log::emit(log::Ev::ReloadFailed { reason: e.to_string() });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 配置加载后需要同步到进程环境的副作用（目前仅 MLBOT_SOCKET 给插件继承）。
+fn apply_cfg_side_effects(cfg: &config::Config) {
+    std::env::set_var("MLBOT_SOCKET", &cfg.mlbot_socket);
 }
 
 /// stdin 是 TTY 时清掉 termios 的 ECHOCTL：按 Ctrl+C 不再向终端回显 `^C`。
@@ -178,19 +278,23 @@ extern "C" fn restore_termios() {
 #[cfg(not(unix))]
 fn hide_ctrl_c_echo() {}
 
+enum Signal { Shutdown, Reload }
+
 #[cfg(unix)]
-async fn shutdown_signal() {
+async fn wait_signal() -> Signal {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).expect("SIGTERM 注册失败");
     let mut hup = signal(SignalKind::hangup()).expect("SIGHUP 注册失败");
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
-        _ = term.recv() => {},
-        _ = hup.recv() => {},
+        _ = tokio::signal::ctrl_c() => Signal::Shutdown,
+        _ = term.recv() => Signal::Shutdown,
+        _ = hup.recv() => Signal::Reload,
     }
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() {
+async fn wait_signal() -> Signal {
+    // Windows 没有 SIGHUP，只有 Ctrl+C 退出
     let _ = tokio::signal::ctrl_c().await;
+    Signal::Shutdown
 }

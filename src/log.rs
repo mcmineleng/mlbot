@@ -124,10 +124,14 @@ pub enum Ev {
     UniversalListenFailed { uri: String, reason: String },
     HttpListen { uri: String },
     HttpListenFailed { uri: String, reason: String },
+    HttpClose { uri: String },
     AdapterStartFailed { kind: String, uri: String, reason: String },
     ShutdownSignal,
+    Reload { reason: String },
+    ReloadFailed { reason: String },
     // ---- server ----
     UniversalListen { uri: String },
+    UniversalClose { uri: String },
     PluginConnEnd { reason: String },
     // ---- ob11 ----
     ReverseListen { uri: String },
@@ -183,7 +187,9 @@ impl Ev {
             Boot { .. } | UniversalListen { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterHandshakeOk { .. } | AdapterHandshakeOkUds
-            | ReconnectLater { .. } | ShutdownSignal | PluginStarted { .. }
+            | ReconnectLater { .. } | ShutdownSignal | Reload { .. }
+            | UniversalClose { .. } | HttpClose { .. }
+            | PluginStarted { .. }
             | PluginRestartDone { .. } | PluginRegistered { .. } | PluginUnregistered { .. }
             | ReadConnEnd { .. } | WsUpgrade { .. } | HttpListen { .. } => Level::Info,
             NonJsonFrame { .. } | ActionRespNoEcho { .. } | MetaEvent { .. }
@@ -197,9 +203,9 @@ impl Ev {
     pub fn target(&self) -> &'static str {
         use Ev::*;
         match self {
-            Boot { .. } | ShutdownSignal => "boot",
-            UniversalListen { .. } | UniversalListenFailed { .. } => "socket",
-            HttpListen { .. } | HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
+            Boot { .. } | ShutdownSignal | Reload { .. } | ReloadFailed { .. } => "boot",
+            UniversalListen { .. } | UniversalListenFailed { .. } | UniversalClose { .. } => "socket",
+            HttpListen { .. } | HttpListenFailed { .. } | HttpClose { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -224,9 +230,9 @@ impl Ev {
     pub fn target_zh(&self) -> &'static str {
         use Ev::*;
         match self {
-            Boot { .. } | ShutdownSignal => "启动",
-            UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "框架通信Socket",
-            HttpListen { .. } | HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
+            Boot { .. } | ShutdownSignal | Reload { .. } | ReloadFailed { .. } => "启动",
+            UniversalListen { .. } | UniversalListenFailed { .. } | UniversalClose { .. } | PluginConnEnd { .. } => "框架通信Socket",
+            HttpListen { .. } | HttpListenFailed { .. } | HttpClose { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -256,6 +262,10 @@ impl Ev {
             HttpListenFailed { uri, reason } => format!("HTTP {uri} 监听失败: {reason}"),
             AdapterStartFailed { kind, uri, reason } => format!("适配器 {kind} {uri} 失败: {reason}"),
             ShutdownSignal => "收到退出信号，优雅关闭插件…".into(),
+            Reload { reason } => format!("收到 SIGHUP，重载配置：{reason}"),
+            ReloadFailed { reason } => format!("重载配置失败，沿用旧配置：{reason}"),
+            UniversalClose { uri } => format!("框架通信 Socket 关闭监听: {uri}"),
+            HttpClose { uri } => format!("HTTP 关闭监听: {uri}"),
             UniversalListen { uri } => format!("框架通信 Socket 监听: {uri}"),
             PluginConnEnd { reason } => format!("插件连接结束: {reason}"),
             ReverseListen { uri } => format!("OneBot v11 反向 WS 监听 {uri}"),
@@ -317,6 +327,10 @@ impl Ev {
             HttpListenFailed { uri, reason } => put! { uri = uri.clone(), reason = reason.clone() },
             AdapterStartFailed { kind, uri, reason } => put! { kind = kind.clone(), uri = uri.clone(), reason = reason.clone() },
             ShutdownSignal => {}
+            Reload { reason } => put! { reason = reason.clone() },
+            ReloadFailed { reason } => put! { reason = reason.clone() },
+            UniversalClose { uri } => put! { uri = uri.clone() },
+            HttpClose { uri } => put! { uri = uri.clone() },
             UniversalListen { uri } => put! { uri = uri.clone() },
             PluginConnEnd { reason } => put! { reason = reason.clone() },
             ReverseListen { uri } => put! { uri = uri.clone() },
