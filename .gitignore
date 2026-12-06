@@ -1,0 +1,11 @@
+# Rust 构建产物
+target/
+**/target/
+
+# 运行输出（预留）
+outputs/
+**/outputs/
+
+# 本地测试脚本与目录
+test.sh
+test/
