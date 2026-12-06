@@ -23,6 +23,7 @@ run_task = "build"
 # ---- 主程序 ----
 [tasks.build]
 description = "构建主程序（可跟 debug/release）"
+clear = true
 script_runner = "@rust"
 script = '''
 //! ```cargo

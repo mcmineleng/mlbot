@@ -7,6 +7,7 @@ MLBOT_PROFILE = "release"
 
 [tasks.build]
 description = "构建 webui 并放入 outputs/webui-<arch>/"
+clear = true
 script_runner = "@rust"
 script = '''
 //! ```cargo
