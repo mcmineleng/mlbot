@@ -187,8 +187,8 @@ impl Ev {
     pub fn target(&self) -> &'static str {
         use Ev::*;
         match self {
-            Boot { .. } | ShutdownSignal => "启动",
-            UniversalListen { .. } | UniversalListenFailed { .. } => "万能socket",
+            Boot { .. } | ShutdownSignal => "boot",
+            UniversalListen { .. } | UniversalListenFailed { .. } => "socket",
             HttpListenFailed { .. } | WsUpgrade { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
@@ -197,14 +197,14 @@ impl Ev {
             | AdapterHandshakeFailed { .. } | ForwardConnEnd { .. } | ReconnectLater { .. }
             | AdapterClosed { .. } | WsReadError { .. } | NonJsonFrame { .. }
             | ActionRespNoEcho { .. } | MetaEvent { .. } | NonMsgEvent { .. }
-            | UnrecognizedFrame { .. } => "适配器",
+            | UnrecognizedFrame { .. } => "adapter",
             PluginStartFailed { .. } | PluginStarted { .. } | PluginStartNoPid
             | PluginRestartDone { .. } | PluginRestartNoPid { .. }
-            | PluginRestartCmdFailed { .. } => "插件",
-            PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "总线",
-            BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "编解码",
-            EnvUnset { .. } | PluginsFileMissing { .. } => "配置",
-            PluginConnEnd { .. } => "万能socket",
+            | PluginRestartCmdFailed { .. } => "plugin",
+            PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "bus",
+            BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "codec",
+            EnvUnset { .. } | PluginsFileMissing { .. } => "config",
+            PluginConnEnd { .. } => "socket",
             Panic { .. } | Fatal { .. } => "panic",
         }
     }
