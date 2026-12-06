@@ -367,6 +367,29 @@ fn json_val(v: impl Into<Value>) -> Value {
 /// Windows 走 Win32 API、Linux/macOS/BSD 走 localtime_r/iana-time-zone。
 /// 输出形如 `2026-12-06T09:13:58.89+08:00`；本地时区取不到时回退到 UTC（`...Z`）。
 /// 全程不 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
+/// 人类可读文本用的本地时间戳（不带时区后缀），形如 `2026-12-06T09:13:58.89`。
+/// 同样读系统本地时区（含 DST），只是省略 `±HH:MM`——终端里人眼看没必要。
+fn local_now_text() -> String {
+    use chrono::offset::Local;
+    use chrono::{Datelike, Timelike};
+    let local = Local::now();
+    let centis = local.timestamp_subsec_millis() / 10; // 亚秒只保留厘秒（2 位）
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:02}",
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second(),
+        centis,
+    )
+}
+
+/// JSON 用的 RFC3339 时间戳（带时区后缀），形如 `2026-12-06T09:13:58.89+08:00`。
+/// 用 chrono 的 `Local::now()` 读系统本地时区（含 DST），全平台通用：
+/// Windows 走 Win32 API、Linux/macOS/BSD 走 localtime_r/iana-time-zone。
+/// 本地时区取不到时回退到 UTC（`...Z`）。全程不 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
 fn iso_now() -> String {
     use chrono::offset::Local;
     use chrono::{Datelike, Timelike};
@@ -418,7 +441,7 @@ pub fn emit(ev: Ev) {
         return;
     }
     if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
-        print_text(&iso_now(), lvl, ev.target_zh(), &ev.text());
+        print_text(&local_now_text(), lvl, ev.target_zh(), &ev.text());
     }
     if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
         let entry = LogEntry {
