@@ -3,8 +3,7 @@
 # 产物放进本目录 outputs/webui-<arch>/（根 Makefile 会原样搬到根 outputs/plugins/webui/）
 # 脚本用 @shell（解释执行，不编译、不拉依赖）。bin 名按本插件硬编码为 webui。
 
-[env]
-MLBOT_PROFILE = "release"
+# 注意：不要在此声明 [env] MLBOT_PROFILE，否则会盖掉父级传入的值；脚本用 ${MLBOT_PROFILE:-release} 兜底。
 
 [tasks.build]
 description = "构建 webui 并放入 outputs/webui-<arch>/"

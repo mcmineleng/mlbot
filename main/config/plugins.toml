@@ -1,14 +1,6 @@
 # 插件清单。dir 省略时取 id；最终目录 = plugins.dir / dir
-[[plugins]]
-id = "texttest"
-dir = "texttest"
 
-# 示例适配器：把交互式 CLI 的输入转成 OneBot v12 事件喂给主程序
-[[plugins]]
-id = "simple_adapter"
-dir = "simple_adapter"
-
-# 假 WebUI：声明 http 能力，精确接管路径 /，任何请求都回 <h1>Hello MLBot!</h1>
+# 假 WebUI：声明 http 能力，以根路由模式接管 /，任何请求都回 <h1>Hello MLBot!</h1>
 [[plugins]]
 id = "webui"
 dir = "webui"

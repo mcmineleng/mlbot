@@ -3,8 +3,8 @@
 # 产物放进本目录 outputs/main/mlbot-<arch>/（根 Makefile 会原样搬到根 outputs/）
 # 脚本用 @shell（解释执行，不编译、不拉依赖）。
 
-[env]
-MLBOT_PROFILE = "release"
+# 注意：不要在此声明 [env] MLBOT_PROFILE，否则会盖掉父级 `cargo make --env MLBOT_PROFILE=...`
+# 传入的值；脚本用 ${MLBOT_PROFILE:-release} 缺省兜底即可。
 
 [tasks.build]
 description = "构建主程序并放入 outputs/main/mlbot-<arch>/"

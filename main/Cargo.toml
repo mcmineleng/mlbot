@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "examples/simple_adapter"]
+members = ["."]
 
 [package]
 name = "mlbot"
