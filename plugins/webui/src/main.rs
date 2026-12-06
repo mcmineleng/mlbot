@@ -6,16 +6,84 @@
 //! 运行前需由主程序拉起并注入 MLBOT_SOCKET；也可手动：
 //!   MLBOT_SOCKET=unix:./test/test.sock cargo run --manifest-path plugins/webui/Cargo.toml
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UnixStream};
+use base64::Engine;
 
 const PLUGIN_ID: &str = "webui";
 const BODY: &str = "<h1>Hello MLBot!</h1>";
 
+/// 连接抽象：不用自造 trait 对象（AsyncReadExt/AsyncWriteExt 带 Self 返回类型，
+/// 不 dyn 兼容），改用一个具体 enum 直接实现 AsyncRead + AsyncWrite。
+enum Stream {
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut *self {
+            Stream::Unix(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+            Stream::Tcp(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match &mut *self {
+            Stream::Unix(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+            Stream::Tcp(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut *self {
+            Stream::Unix(s) => std::pin::Pin::new(s).poll_flush(cx),
+            Stream::Tcp(s) => std::pin::Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match &mut *self {
+            Stream::Unix(s) => std::pin::Pin::new(s).poll_shutdown(cx),
+            Stream::Tcp(s) => std::pin::Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+async fn connect(sock: &str) -> std::io::Result<Stream> {
+    if let Some(addr) = sock.strip_prefix("tcp://") {
+        Ok(Stream::Tcp(TcpStream::connect(addr).await?))
+    } else {
+        let path = sock
+            .strip_prefix("unix://")
+            .or_else(|| sock.strip_prefix("unix:"))
+            .unwrap_or(sock);
+        Ok(Stream::Unix(UnixStream::connect(path).await?))
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sock = std::env::var("MLBOT_SOCKET").expect("MLBOT_SOCKET 未设置");
-    let mut conn = connect(&sock).await.expect("连接 MLBOT_SOCKET 失败");
+    let conn = connect(&sock).await.expect("连接 MLBOT_SOCKET 失败");
+    let (reader, mut writer) = tokio::io::split(conn);
+    let mut lines = BufReader::new(reader).lines();
 
     // 注册：http 能力，根路由模式接管 "/"（兜底，不覆盖他人路由）
     let reg = serde_json::json!({
@@ -24,10 +92,8 @@ async fn main() -> anyhow::Result<()> {
         "capabilities": ["http"],
         "routes": { "http_root": ["/"] }
     });
-    conn.write_all(format!("{reg}\n").as_bytes()).await?;
-
-    let (reader, mut writer) = conn.split();
-    let mut lines = BufReader::new(reader).lines();
+    writer.write_all(format!("{reg}\n").as_bytes()).await?;
+    writer.flush().await?;
 
     // 读注册回包
     if let Ok(Some(first)) = lines.next_line().await {
@@ -58,18 +124,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("[webui] 写回包失败: {e}");
             break;
         }
+        let _ = writer.flush().await;
     }
     Ok(())
 }
-
-async fn connect(sock: &str) -> anyhow::Result<Box<dyn AsyncRW>> {
-    Ok(if let Some(addr) = sock.strip_prefix("tcp://") {
-        Box::new(tokio::net::TcpStream::connect(addr).await?) as Box<dyn AsyncRW>
-    } else {
-        let path = sock.strip_prefix("unix://").or_else(|| sock.strip_prefix("unix:")).unwrap_or(sock);
-        Box::new(UnixStream::connect(path).await?) as Box<dyn AsyncRW>
-    })
-}
-
-trait AsyncRW: AsyncReadExt + AsyncWriteExt + Unpin + Send {}
-impl<T: AsyncReadExt + AsyncWriteExt + Unpin + Send> AsyncRW for T {}
