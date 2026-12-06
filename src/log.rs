@@ -122,6 +122,7 @@ pub enum Ev {
     // ---- main ----
     Boot { mlbot_socket: String, plugins_dir: String },
     UniversalListenFailed { uri: String, reason: String },
+    HttpListen { uri: String },
     HttpListenFailed { uri: String, reason: String },
     AdapterStartFailed { kind: String, uri: String, reason: String },
     ShutdownSignal,
@@ -184,7 +185,7 @@ impl Ev {
             | AdapterConnectedUds { .. } | AdapterHandshakeOk { .. } | AdapterHandshakeOkUds
             | ReconnectLater { .. } | ShutdownSignal | PluginStarted { .. }
             | PluginRestartDone { .. } | PluginRegistered { .. } | PluginUnregistered { .. }
-            | ReadConnEnd { .. } | WsUpgrade { .. } => Level::Info,
+            | ReadConnEnd { .. } | WsUpgrade { .. } | HttpListen { .. } => Level::Info,
             NonJsonFrame { .. } | ActionRespNoEcho { .. } | MetaEvent { .. }
             | NonMsgEvent { .. } | UnrecognizedFrame { .. } | PluginConnEnd { .. } => Level::Debug,
             Fatal { .. } => Level::Error,
@@ -198,7 +199,7 @@ impl Ev {
         match self {
             Boot { .. } | ShutdownSignal => "boot",
             UniversalListen { .. } | UniversalListenFailed { .. } => "socket",
-            HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
+            HttpListen { .. } | HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -225,7 +226,7 @@ impl Ev {
         match self {
             Boot { .. } | ShutdownSignal => "启动",
             UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "框架通信Socket",
-            HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
+            HttpListen { .. } | HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -251,6 +252,7 @@ impl Ev {
             Boot { mlbot_socket, plugins_dir } =>
                 format!("框架启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"),
             UniversalListenFailed { uri, reason } => format!("框架通信 Socket {uri} 监听失败: {reason}"),
+            HttpListen { uri } => format!("HTTP 监听: {uri}"),
             HttpListenFailed { uri, reason } => format!("HTTP {uri} 监听失败: {reason}"),
             AdapterStartFailed { kind, uri, reason } => format!("适配器 {kind} {uri} 失败: {reason}"),
             ShutdownSignal => "收到退出信号，优雅关闭插件…".into(),
@@ -311,6 +313,7 @@ impl Ev {
         match self {
             Boot { mlbot_socket, plugins_dir } => put! { mlbot_socket = mlbot_socket.clone(), plugins_dir = plugins_dir.clone() },
             UniversalListenFailed { uri, reason } => put! { uri = uri.clone(), reason = reason.clone() },
+            HttpListen { uri } => put! { uri = uri.clone() },
             HttpListenFailed { uri, reason } => put! { uri = uri.clone(), reason = reason.clone() },
             AdapterStartFailed { kind, uri, reason } => put! { kind = kind.clone(), uri = uri.clone(), reason = reason.clone() },
             ShutdownSignal => {}

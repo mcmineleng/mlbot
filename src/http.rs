@@ -41,9 +41,11 @@ pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Resu
     let listener = crate::net::listen_http(se)?;
     match listener {
         HttpListener::Tcp(l) => {
+            log::emit(log::Ev::HttpListen { uri: local.clone() });
             axum::serve(l, app).await?;
         }
         HttpListener::Unix(l) => {
+            log::emit(log::Ev::HttpListen { uri: local.clone() });
             loop {
                 let (stream, _peer) = l.accept().await?;
                 let app = app.clone();
