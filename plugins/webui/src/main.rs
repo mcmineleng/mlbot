@@ -66,16 +66,22 @@ impl AsyncWrite for Stream {
     }
 }
 
+
+/// 连接框架万能 socket（控制帧仍走 NDJSON 文本行）
 async fn connect(sock: &str) -> std::io::Result<Stream> {
     if let Some(addr) = sock.strip_prefix("tcp://") {
         Ok(Stream::Tcp(TcpStream::connect(addr).await?))
     } else {
-        let path = sock
-            .strip_prefix("unix://")
-            .or_else(|| sock.strip_prefix("unix:"))
-            .unwrap_or(sock);
+        let path = sock.strip_prefix("unix://").unwrap_or(sock);
         Ok(Stream::Unix(UnixStream::connect(path).await?))
     }
+}
+
+async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, v: &serde_json::Value) -> std::io::Result<()> {
+    let mut s = serde_json::to_string(v).unwrap_or_default();
+    s.push('\n');
+    w.write_all(s.as_bytes()).await?;
+    w.flush().await
 }
 
 #[tokio::main]
@@ -92,39 +98,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "capabilities": ["http"],
         "routes": { "http_root": ["/"] }
     });
-    writer.write_all(format!("{reg}\n").as_bytes()).await?;
-    writer.flush().await?;
+    send_line(&mut writer, &reg).await?;
 
-    // 读注册回包
-    if let Ok(Some(first)) = lines.next_line().await {
+    // 读注册回包，拿框架分配的独占 UDS 路径
+    let http_sock = if let Ok(Some(first)) = lines.next_line().await {
         eprintln!("[webui] 注册回包: {first}");
-    }
+        serde_json::from_str::<serde_json::Value>(&first)
+            .ok()
+            .and_then(|v| v.get("http_sock").and_then(|x| x.as_str()).map(|s| s.to_string()))
+    } else {
+        None
+    };
+    let http_sock = match http_sock {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            eprintln!("[webui] 未收到 http_sock，退出");
+            return Ok(());
+        }
+    };
 
-    // 读循环：收到 http_request 即回 Hello
-    while let Ok(Some(line)) = lines.next_line().await {
-        if line.trim().is_empty() {
-            continue;
+    // 自己在分配的 UDS 上起 HTTP 服务（仅 UDS）
+    let _ = tokio::fs::remove_file(&http_sock).await;
+    let uds = tokio::net::UnixListener::bind(&http_sock)
+        .unwrap_or_else(|e| panic!("绑定 {} 失败: {e}", http_sock));
+    eprintln!("[webui] HTTP 监听 unix:{http_sock}");
+
+    let app = axum::Router::new().fallback(axum::routing::any(handler));
+    let serve_task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = uds.accept().await.expect("accept 失败");
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let app = app.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req| {
+                    let app = app.clone();
+                    async move { app.oneshot(req).await }
+                });
+                if let Err(e) = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+                    .serve_connection_with_upgrades(io, svc)
+                    .await
+                {
+                    eprintln!("[webui] 连接处理异常: {e}");
+                }
+            });
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if v.get("type").and_then(|x| x.as_str()) != Some("http_request") {
-            continue;
-        }
-        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let body_b64 = base64::engine::general_purpose::STANDARD.encode(BODY.as_bytes());
-        let resp = serde_json::json!({
-            "type": "http_response",
-            "id": id,
-            "status": 200,
-            "headers": [["Content-Type", "text/html; charset=utf-8"]],
-            "body_b64": body_b64
-        });
-        if let Err(e) = writer.write_all(format!("{resp}\n").as_bytes()).await {
-            eprintln!("[webui] 写回包失败: {e}");
-            break;
-        }
-        let _ = writer.flush().await;
+    });
+
+    // 通知框架：已绑定可用
+    let ready = serde_json::json!({
+        "type": "http_ready",
+        "id": PLUGIN_ID,
+        "sock": http_sock,
+        "capabilities": ["http"],
+    });
+    send_line(&mut writer, &ready).await?;
+    eprintln!("[webui] 已发送 http_ready");
+
+    // 控制连接保持：框架断线则退出
+    let mut buf = String::new();
+    while let Ok(Some(_)) = lines.next_line().await {
+        buf.clear();
     }
+    serve_task.abort();
+    let _ = tokio::fs::remove_file(&http_sock).await;
     Ok(())
+}
+
+async fn handler() -> axum::response::Response<String> {
+    axum::response::Response::new(BODY.to_string())
 }

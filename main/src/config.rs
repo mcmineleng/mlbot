@@ -211,6 +211,21 @@ fn normalize_unix_path(s: &str, base: &Path) -> String {
 /// 因为 toml crate 解析后两种引号都归一成同一个 String，引号信息会丢失，
 /// 所以必须在解析前基于原始文本处理。对所有配置项（不限 *.uri）生效。
 pub fn expand_env_in_toml(src: &str) -> String {
+    expand_vars(src, &|name| std::env::var(name).ok())
+}
+
+/// 带配置变量的展开：`$CONFIG_<路径>` 取配置值，其它仍取环境变量。
+/// 例：`ws://unix:${CONFIG_connect.global.socketdir}/mlbot.sock`
+pub fn expand_vars_with_config(src: &str, cfg: &Config) -> String {
+    expand_vars(src, &|name| {
+        if let Some(path) = name.strip_prefix("CONFIG_") {
+            return cfg.value_by_path(path);
+        }
+        std::env::var(name).ok()
+    })
+}
+
+fn expand_vars(src: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
     let bytes: Vec<char> = src.chars().collect();
     let n = bytes.len();
     let mut out = String::with_capacity(src.len());
@@ -272,7 +287,7 @@ pub fn expand_env_in_toml(src: &str) -> String {
                                 i += 1;
                             }
                         } else if bytes[i] == '$' {
-                            i += expand_dollar(&bytes, i, &mut out);
+                            i += expand_dollar(&bytes, i, &mut out, lookup);
                         } else {
                             out.push(bytes[i]);
                             i += 1;
@@ -292,7 +307,7 @@ pub fn expand_env_in_toml(src: &str) -> String {
                                 i += 1;
                             }
                         } else if bytes[i] == '$' {
-                            i += expand_dollar(&bytes, i, &mut out);
+                            i += expand_dollar(&bytes, i, &mut out, lookup);
                         } else {
                             out.push(bytes[i]);
                             i += 1;
@@ -314,7 +329,7 @@ pub fn expand_env_in_toml(src: &str) -> String {
 }
 
 /// 在 bytes[i]=='$' 处展开一个变量，返回消耗的字节数；把结果写入 out。
-fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
+fn expand_dollar(bytes: &[char], i: usize, out: &mut String, lookup: &dyn Fn(&str) -> Option<String>) -> usize {
     if i + 1 < bytes.len() && bytes[i + 1] == '{' {
         // ${VAR}
         let mut j = i + 2;
@@ -324,15 +339,15 @@ fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
             j += 1;
         }
         let end = if j < bytes.len() { j + 1 } else { j };
-        match std::env::var(&name) {
-            Ok(v) => out.push_str(&v),
-            Err(_) => log::emit(log::Ev::EnvUnset { name: name.clone() }),
+        match lookup(&name) {
+            Some(v) => out.push_str(&v),
+            None => log::emit(log::Ev::EnvUnset { name: name.clone() }),
         }
         end - i
     } else {
         let mut j = i + 1;
         let mut name = String::new();
-        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == '_') {
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == '_' || bytes[j] == '.') {
             name.push(bytes[j]);
             j += 1;
         }
@@ -341,9 +356,9 @@ fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
             out.push('$');
             return 1;
         }
-        match std::env::var(&name) {
-            Ok(v) => out.push_str(&v),
-            Err(_) => log::emit(log::Ev::EnvUnset { name: name.clone() }),
+        match lookup(&name) {
+            Some(v) => out.push_str(&v),
+            None => log::emit(log::Ev::EnvUnset { name: name.clone() }),
         }
         j - i
     }
@@ -388,6 +403,14 @@ struct ConnectTable {
     http: Option<UriTable>,
     event: Option<UriTable>,
     adapter: Option<Vec<AdapterEntryRaw>>,
+    global: Option<GlobalTable>,
+}
+
+/// [connect.global] 段：全局连接相关设置。
+#[derive(Debug, Deserialize)]
+struct GlobalTable {
+    /// 插件 UDS 目录：注册 HTTP 路由的插件会在此拿到一个独占 sock 路径。
+    socketdir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -430,6 +453,8 @@ pub struct Config {
     pub plugin_shell: String,
     /// 传给插件的 MLBOT_SOCKET（event 第一个端点的 socket 表述）
     pub mlbot_socket: String,
+    /// 插件 UDS 目录（connect.global.socketdir）：插件 HTTP/WS 服务 sock 的存放位置
+    pub plugin_sock_dir: PathBuf,
     pub base_dir: PathBuf,
 }
 
@@ -483,6 +508,53 @@ fn translate_reason(msg: &str) -> String {
 }
 
 impl Config {
+    /// 从原始配置表构造一个只够回答 `$CONFIG_*` 查询的最小 Config（用于第二轮展开前取值）。
+    fn peek_config(rc: &RawConfig, dir: &Path) -> Self {
+        let plugin_sock_dir = rc.connect.as_ref()
+            .and_then(|c| c.global.as_ref())
+            .and_then(|g| g.socketdir.clone())
+            .filter(|s| !s.is_empty())
+            .map(|s| resolve_path(dir, &s))
+            .unwrap_or_else(|| dir.join("plugins").join("run"));
+        let plugins_dir = rc.plugins.as_ref().and_then(|p| p.dir.clone())
+            .filter(|s| !s.is_empty())
+            .map(|s| resolve_path(dir, &s))
+            .unwrap_or_else(|| dir.join("plugins"));
+        Self {
+            http: Vec::new(),
+            event: Vec::new(),
+            adapter: Vec::new(),
+            plugins_dir,
+            exit_signal: rc.plugins.as_ref().and_then(|p| p.exit.clone()).unwrap_or_else(|| "SIGTERM".into()),
+            exit_timeout_secs: rc.plugins.as_ref().and_then(|p| p.exit_timeout_secs).unwrap_or(5),
+            command_prefix: rc.command.as_ref().and_then(|c| c.prefix.clone()).unwrap_or_else(|| "/".into()),
+            plugin_shell: rc.plugin.as_ref().and_then(|p| p.shell.clone()).filter(|s| !s.is_empty()).unwrap_or_else(default_shell),
+            mlbot_socket: String::new(),
+            plugin_sock_dir,
+            base_dir: dir.to_path_buf(),
+        }
+    }
+
+    /// 取配置值，供 `$CONFIG_<配置名称>` 变量展开使用。
+    /// 名称写点号路径，如 `connect.global.socketdir`、`plugins.dir`。
+    /// 支持的表/字段：[connect.global] socketdir；[plugins] dir/exit/exit_timeout_secs；
+    /// [plugin] shell；[command] prefix；[connect.http]/[connect.event] 第一个 uri。
+    pub fn value_by_path(&self, path: &str) -> Option<String> {
+        let mut it = path.split('.');
+        let (head, tail) = (it.next()?, it.collect::<Vec<_>>().join("."));
+        match (head, tail.as_str()) {
+            ("connect", "global.socketdir") => Some(self.plugin_sock_dir.to_string_lossy().replace('\\', "/")),
+            ("connect", "http.uri") => self.http.first().map(|s| s.as_socket_str()),
+            ("connect", "event.uri") => self.event.first().map(|s| s.as_socket_str()),
+            ("plugins", "dir") => Some(self.plugins_dir.to_string_lossy().replace('\\', "/")),
+            ("plugins", "exit") => Some(self.exit_signal.clone()),
+            ("plugins", "exit_timeout_secs") => Some(self.exit_timeout_secs.to_string()),
+            ("plugin", "shell") => Some(self.plugin_shell.clone()),
+            ("command", "prefix") => Some(self.command_prefix.clone()),
+            _ => None,
+        }
+    }
+
     /// 从 MLBOT_CONFIG 目录加载 config.toml。
     pub fn load() -> anyhow::Result<Self> {
         let dir = std::env::var("MLBOT_CONFIG")
@@ -492,6 +564,11 @@ impl Config {
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("读取配置 {} 失败: {}", path.display(), e))?;
         let raw = expand_env_in_toml(&raw);
+        // 第一轮解析只为拿到 [connect.global] 等基础值，用于第二轮展开 $CONFIG_<路径>
+        let peek = toml::from_str::<RawConfig>(&raw).map_err(|e| {
+            anyhow::anyhow!("{}", explain_toml_err(&raw, &path, &e))
+        })?;
+        let raw = expand_vars_with_config(&raw, &Self::peek_config(&peek, &dir));
         let rc: RawConfig = toml::from_str(&raw).map_err(|e| {
             anyhow::anyhow!("{}", explain_toml_err(&raw, &path, &e))
         })?;
@@ -586,10 +663,19 @@ impl Config {
         // MLBOT_SOCKET = event 第一个端点
         let mlbot_socket = event[0].as_socket_str();
 
+        // connect.global.socketdir：插件 UDS 目录，默认 <base_dir>/plugins/run
+        let plugin_sock_dir = rc.connect.as_ref()
+            .and_then(|c| c.global.as_ref())
+            .and_then(|g| g.socketdir.clone())
+            .filter(|s| !s.is_empty())
+            .map(|s| resolve_path(&dir, &s))
+            .unwrap_or_else(|| dir.join("plugins").join("run"));
+
         Ok(Self {
             http, event, adapter,
             plugins_dir, exit_signal, exit_timeout_secs, command_prefix, plugin_shell,
             mlbot_socket,
+            plugin_sock_dir,
             base_dir: dir,
         })
     }

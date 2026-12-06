@@ -66,8 +66,34 @@ pub struct RegisterOk {
     pub r#type: String, // register_ok
     pub id: String,
     pub socket: String, // 回显 MLBOT_SOCKET
+    /// 仅当插件声明了 http/ws 能力时下发：框架分配好的独占 UDS 路径
+    /// （`<connect.global.socketdir>/plugins/<id>/<uuid>.sock`）。
+    /// 框架**不绑定**它，只保证该路径空闲；插件需自行在此 bind HTTP/WS 服务，
+    /// 绑定完成后发 `HttpReady` 通知框架，框架才会去连接并转发。
+    /// 仅 UDS，不支持 TCP / unix:fd:N。
+    #[serde(default)]
+    pub http_sock: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// 插件 -> 主程序：插件已在 register_ok 下发的 http_sock 上完成 bind，可以开始转发。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpReady {
+    #[serde(default = "msg_type_http_ready")]
+    pub r#type: String, // http_ready
+    /// 插件 ID（须与注册一致）
+    pub id: String,
+    /// 实际监听的 UDS 路径；省略则视为使用框架下发的 http_sock
+    #[serde(default)]
+    pub sock: Option<String>,
+    /// 已就绪的能力：http / ws；省略视为 ["http","ws"]
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+fn msg_type_http_ready() -> String {
+    "http_ready".to_string()
 }
 
 // ---- HTTP 转发（父转发给已注册 http 路由的插件） ----
@@ -166,6 +192,8 @@ pub struct ActionResponse {
 pub enum Envelope {
     Register(Register),
     RegisterOk(RegisterOk),
+    /// 插件 -> 主：已在分配的 UDS 上 bind 完成，可开始反代
+    HttpReady(HttpReady),
     HttpRequest(HttpRequest),
     HttpResponse(HttpResponse),
     WsOpen(WsOpen),

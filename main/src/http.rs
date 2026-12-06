@@ -9,7 +9,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::any;
 use axum::Router;
-use base64::Engine as _;
 
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -19,15 +18,19 @@ use tower::ServiceExt as _;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
+use tokio::net::UnixStream;
+use tower::ServiceExt as _;
+
 use crate::bus::Bus;
 use crate::net::HttpListener;
-use crate::proto::{Envelope, HttpRequest};
+use crate::pluginsock::PluginSockAlloc;
 use crate::ws;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) bus: Bus,
     pub(crate) local: String,
+    pub(crate) socks: PluginSockAlloc,
 }
 
 /// 启动一个 HTTP/WS 监听端点。
@@ -41,9 +44,10 @@ pub async fn serve(
     bus: Bus,
     cancel: oneshot::Receiver<()>,
     conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    socks: PluginSockAlloc,
 ) -> anyhow::Result<()> {
     let local = se.as_socket_str();
-    let state = AppState { bus, local: local.clone() };
+    let state = AppState { bus, local: local.clone(), socks };
     let app = Router::new()
         .fallback(any(fallback_handler))
         .with_state(state);
@@ -119,6 +123,10 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
     // WS 升级请求：若该路径被 ws 插件注册，交由 ws 模块代理
     if is_ws_upgrade(req.headers()) {
         if let Some(owner) = st.bus.lookup_ws(&path) {
+            let sock = match st.socks.get(&owner) {
+                Some(r) if r.ws => r.sock,
+                _ => return StatusCode::BAD_GATEWAY.into_response(),
+            };
             let (mut parts, body) = req.into_parts();
             let ws = match axum::extract::ws::WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
                 Ok(w) => w,
@@ -132,7 +140,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                 .unwrap_or("ws-client")
                 .to_string();
             log::emit(log::Ev::WsUpgrade { path: path.clone(), owner: owner.clone() });
-            return ws.on_upgrade(move |socket| ws::proxy_connection(st, owner, path, peer, socket));
+            return ws.on_upgrade(move |socket| ws::proxy_uds(sock, path, peer));
         }
     }
 
@@ -140,88 +148,46 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
         Some(o) => o,
         None => {
             // 默认：空 200
-            return Response::builder()
-                .status(StatusCode::OK)
-                .body(Body::empty())
-                .unwrap();
+            return Response::builder().status(StatusCode::OK).body(Body::empty()).unwrap();
         }
     };
-
-    // 收集请求
-    let (_parts, body) = req.into_parts();
-    let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024).await.unwrap_or_default();
-    let body_b64 = if bytes.is_empty() {
-        None
-    } else {
-        Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
+    let rec = match st.socks.get(&owner) {
+        Some(r) if r.http => r,
+        _ => {
+            log::emit(log::Ev::PluginHttpNotReady { id: owner });
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
     };
-    let headers: Vec<(String, String)> = _parts
-        .headers
-        .iter()
-        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
-        .collect();
-
-    let id = Envelope::new_id();
-    let rx = st.bus.await_response(id.clone());
-    let peer = _parts
-        .headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http-client")
-        .to_string();
-
-    let ok = st
-        .bus
-        .send_to(
-            &owner,
-            Envelope::HttpRequest(HttpRequest {
-                r#type: "http_request".into(),
-                id,
-                method: _parts.method.as_str().to_string(),
-                path,
-                query: _parts.uri.query().map(|q| q.to_string()),
-                headers,
-                body_b64,
-                peer,
-                local: st.local.clone(),
-            }),
-        )
-        .await;
-
-    if !ok {
-        return Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .body(Body::from("plugin unavailable"))
-            .unwrap();
-    }
-
-    // 等待插件回包（带超时）
-    match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
-        Ok(Ok(Envelope::HttpResponse(resp))) => {
-            let mut b = Response::builder().status(resp.status);
-            if let Some(hm) = b.headers_mut() {
-                for (k, v) in resp.headers {
-                    if let (Ok(name), Ok(val)) = (
-                        k.parse::<axum::http::header::HeaderName>(),
-                        v.parse::<axum::http::header::HeaderValue>(),
-                    ) {
-                        hm.insert(name, val);
+    // 反代：每个请求新连插件 UDS，原样转发
+    let stream = match UnixStream::connect(&rec.sock).await {
+        Ok(s) => s,
+        Err(e) => {
+            log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() });
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let mut req = req;
+    req.headers_mut().insert("x-forwarded-for", st.local.parse().unwrap());
+    req.headers_mut().insert("host", "mlbot".parse().unwrap());
+    match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await {
+        Ok((mut sender, conn)) => {
+            tokio::spawn(async move { let _ = conn.await; });
+            match sender.send_request(req).await {
+                Ok(resp) => {
+                    let (parts, body) = resp.into_parts();
+                    let mut b = Response::builder().status(parts.status);
+                    if let Some(hm) = b.headers_mut() {
+                        *hm = parts.headers;
                     }
+                    return b.body(Body::from_stream(body)).unwrap();
                 }
+                Err(e) => log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() }),
             }
-            let body = resp
-                .body_b64
-                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-                .unwrap_or_default();
-            b.body(Body::from(body)).unwrap()
         }
-        _ => Response::builder()
-            .status(StatusCode::GATEWAY_TIMEOUT)
-            .body(Body::empty())
-            .unwrap(),
+        Err(e) => log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() }),
     }
+    StatusCode::BAD_GATEWAY.into_response()
 }
-
 fn bad_request() -> Response {
     Response::builder()
         .status(StatusCode::BAD_REQUEST)

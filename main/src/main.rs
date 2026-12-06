@@ -10,6 +10,7 @@ pub(crate) mod log;
 mod net;
 mod ob11;
 mod plugin;
+mod pluginsock;
 mod proto;
 mod server;
 mod ws;
@@ -122,7 +123,7 @@ impl ListenerSet {
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
             let task = tokio::spawn(async move {
-                if let Err(e) = server::serve(&se, bus, rx, conns).await {
+                if let Err(e) = server::serve(&se, bus, rx, conns, cfg.plugin_sock_dir.clone().into()).await {
                     log::emit(log::Ev::UniversalListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });
@@ -150,7 +151,7 @@ impl ListenerSet {
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
             let task = tokio::spawn(async move {
-                if let Err(e) = http::serve(&se, bus, rx, conns).await {
+                if let Err(e) = http::serve(&se, bus, rx, conns, cfg.plugin_sock_dir.clone().into()).await {
                     log::emit(log::Ev::HttpListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });

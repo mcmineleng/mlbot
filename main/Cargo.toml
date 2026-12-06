@@ -37,7 +37,7 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
-tower = { version = "0.4", features = ["util"] }
+tower = { version = "0.4", features = ["util", "full"] }
 
 # OneBot v11 现成协议库（应用端反向 WS + Event/Action/Resp 类型），不手写协议
 # feature: websocket=正向/反向WS, app-obc=应用端OBC, http=HTTP通讯

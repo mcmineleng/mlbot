@@ -10,7 +10,8 @@ use crate::bus::Bus;
 use crate::codec;
 use crate::config::SchemeEndpoint;
 use crate::net::Listener;
-use crate::proto::{Envelope, RegisterOk};
+use crate::pluginsock::PluginSockAlloc;
+use crate::proto::{Envelope, HttpReady, RegisterOk};
 
 /// 启动框架通信 Socket 监听。
 /// `cancel` 触发时（SIGHUP 重载 / 退出）停止 accept、关闭所有已连接插件、
@@ -21,6 +22,7 @@ pub async fn serve(
     bus: Bus,
     mut cancel: oneshot::Receiver<()>,
     conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    socks: PluginSockAlloc,
 ) -> anyhow::Result<()> {
     let listener = crate::net::listen(&se.ep)?;
     let uri = se.as_socket_str();
@@ -38,9 +40,10 @@ pub async fn serve(
             accepted = accept_one(&listener) => {
                 let (stream, _) = accepted?;
                 let bus = bus.clone();
+                let socks = socks.clone();
                 let peer = stream_peer(&stream);
                 let h = tokio::spawn(async move {
-                    if let Err(e) = handle_conn(stream, bus, peer).await {
+                    if let Err(e) = handle_conn(stream, bus, socks, peer).await {
                         log::emit(log::Ev::PluginConnEnd { reason: e.to_string() });
                     }
                 }).abort_handle();
@@ -68,7 +71,12 @@ fn stream_peer(_s: &crate::net::Stream) -> String {
     "plugin".to_string()
 }
 
-async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> anyhow::Result<()> {
+async fn handle_conn(
+    stream: crate::net::Stream,
+    bus: Bus,
+    socks: PluginSockAlloc,
+    _peer: String,
+) -> anyhow::Result<()> {
     let (reader, writer) = stream.split();
     let (out_tx, out_rx) = mpsc::channel::<Envelope>(128);
     let registered = Arc::new(tokio::sync::Mutex::new(Option::<String>::None));
@@ -80,10 +88,12 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
     let bus_r = bus.clone();
     let out_r = out_tx.clone();
     let reg_r = registered.clone();
+    let socks_r = socks.clone();
     codec::read_loop(reader, move |env| {
         let bus = bus_r.clone();
         let out = out_r.clone();
         let reg = reg_r.clone();
+        let socks = socks_r.clone();
         tokio::spawn(async move {
             match env {
                 Envelope::Register(reg_msg) => {
@@ -92,10 +102,28 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
                     let reply = match ok {
                         Ok(()) => {
                             *reg.lock().await = Some(id.clone());
+                            // 声明 http/ws 能力 -> 分配独占 UDS 路径下发（框架不绑定）
+                            let wants_http = reg_msg.capabilities.iter().any(|c| c == crate::proto::CAP_HTTP)
+                                || reg_msg.capabilities.iter().any(|c| c == crate::proto::CAP_WS);
+                            let http_sock = if wants_http {
+                                match socks.allocate(&id).await {
+                                    Ok(p) => Some(p),
+                                    Err(e) => {
+                                        log::emit(log::Ev::HttpConnError {
+                                            local: id.clone(),
+                                            reason: format!("分配插件 UDS 失败: {e}"),
+                                        });
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
                             Envelope::RegisterOk(RegisterOk {
                                 r#type: "register_ok".into(),
                                 id,
                                 socket: std::env::var("MLBOT_SOCKET").unwrap_or_default(),
+                                http_sock,
                                 error: None,
                             })
                         }
@@ -103,10 +131,29 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
                             r#type: "register_ok".into(),
                             id,
                             socket: String::new(),
+                            http_sock: None,
                             error: Some(e),
                         }),
                     };
                     let _ = out.send(reply).await;
+                }
+                Envelope::HttpReady(HttpReady { id, sock, capabilities, .. }) => {
+                    let caps = if capabilities.is_empty() {
+                        vec![crate::proto::CAP_HTTP.to_string(), crate::proto::CAP_WS.to_string()]
+                    } else {
+                        capabilities
+                    };
+                    match socks.mark_ready(&id, sock, &caps) {
+                        Ok(rec) => log::emit(log::Ev::PluginHttpReady {
+                            id: rec.id,
+                            sock: rec.sock,
+                            ws: rec.ws,
+                        }),
+                        Err(e) => log::emit(log::Ev::HttpConnError {
+                            local: id.clone(),
+                            reason: format!("http_ready 处理失败: {e}"),
+                        }),
+                    }
                 }
                 Envelope::HttpResponse(resp) => bus.fulfill(&resp.id.clone(), Envelope::HttpResponse(resp)),
                 Envelope::ActionResponse(ar) => bus.fulfill(&ar.id.clone(), Envelope::ActionResponse(ar)),
@@ -137,6 +184,7 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
     writer_task.abort();
     if let Some(id) = registered.lock().await.take() {
         bus.unregister(&id);
+        socks.drop_plugin(&id).await;
     }
     Ok(())
 }
