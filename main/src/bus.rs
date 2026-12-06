@@ -30,8 +30,10 @@ struct Inner {
     clients: DashMap<String, Client>,
     /// 路由归属：path -> plugin id（后注册覆盖先注册）
     http_routes: DashMap<String, String>,
-    /// 前缀路由归属：prefix -> plugin id（命中路径及其子路径；多前缀命中取最长）
+    /// 后缀模式前缀路由归属：prefix -> plugin id（贪婪，注册即覆盖子树；多前缀命中取最长）
     http_prefix_routes: DashMap<String, String>,
+    /// 根路由模式前缀路由归属：prefix -> plugin id（兜底，不覆盖已有；多前缀命中取最长）
+    http_root_routes: DashMap<String, String>,
     ws_routes: DashMap<String, String>,
     /// 指令名（不含前缀）-> plugin id
     commands: DashMap<String, String>,
@@ -54,6 +56,7 @@ impl Bus {
                 clients: DashMap::new(),
                 http_routes: DashMap::new(),
                 http_prefix_routes: DashMap::new(),
+                http_root_routes: DashMap::new(),
                 ws_routes: DashMap::new(),
                 commands: DashMap::new(),
                 adapters: DashMap::new(),
@@ -84,7 +87,16 @@ impl Bus {
                 self.inner.http_routes.insert(r.clone(), reg.id.clone());
             }
             for r in &reg.routes.http_prefix {
+                // 后缀模式：注册即覆盖子树——顶掉本前缀下的精确路由与更长的后缀前缀
+                self.overlap_sub_routes(r);
                 self.inner.http_prefix_routes.insert(r.clone(), reg.id.clone());
+            }
+            for r in &reg.routes.http_root {
+                // 根路由：不覆盖已有路由，把自己置于最底层；已存在则跳过
+                if !self.overlaps_existing(r) {
+                    self.inner.http_root_routes
+                        .insert(r.clone(), reg.id.clone());
+                }
             }
         }
         if has(crate::proto::CAP_WS) {
@@ -124,6 +136,9 @@ impl Bus {
                 for r in &c.routes.http_prefix {
                     self.inner.http_prefix_routes.remove(r);
                 }
+                for r in &c.routes.http_root {
+                    self.inner.http_root_routes.remove(r);
+                }
             }
             if c.caps.iter().any(|x| x == crate::proto::CAP_WS) {
                 for r in &c.routes.ws {
@@ -145,15 +160,27 @@ impl Bus {
     }
 
     pub fn lookup_http(&self, path: &str) -> Option<String> {
-        // 精确优先
+        // 1) 精确优先
         if let Some(v) = self.inner.http_routes.get(path) {
             return Some(v.clone());
         }
-        // 否则取最长前缀命中：/api 命中 /api、/api/x；/ 作为兜底前缀最短
+        // 2) 后缀模式：最长前缀命中（贪婪，注册时已覆盖子路由）
+        if let Some(v) = self.longest_prefix(&self.inner.http_prefix_routes, path) {
+            return Some(v);
+        }
+        // 3) 根路由：最长前缀命中（兜底，最底层）
+        if let Some(v) = self.longest_prefix(&self.inner.http_root_routes, path) {
+            return Some(v);
+        }
+        None
+    }
+
+    /// 在给定前缀表中取命中 `path` 的最长前缀归属。
+    fn longest_prefix(&self, table: &DashMap<String, String>, path: &str) -> Option<String> {
         let mut best: Option<(usize, String)> = None;
-        for e in self.inner.http_prefix_routes.iter() {
+        for e in table.iter() {
             let prefix = e.key().as_str();
-            if path == prefix || path.starts_with(&(prefix.trim_end_matches('/').to_string() + "/")) || (prefix == "/" && path.starts_with('/')) {
+            if Self::prefix_hits(prefix, path) {
                 let len = prefix.len();
                 if best.as_ref().map(|(l, _)| len > *l).unwrap_or(true) {
                     best = Some((len, e.value().clone()));
@@ -161,6 +188,63 @@ impl Bus {
             }
         }
         best.map(|(_, v)| v)
+    }
+
+    /// 前缀是否命中路径：相等，或 path 以 `prefix/` 开头；根前缀 `/` 命中一切以 / 开头的路径。
+    fn prefix_hits(prefix: &str, path: &str) -> bool {
+        if path == prefix {
+            return true;
+        }
+        if prefix == "/" {
+            return path.starts_with('/');
+        }
+        let base = prefix.trim_end_matches('/');
+        path.starts_with(&(base.to_string() + "/"))
+    }
+
+    /// 判断某前缀是否已被既有路由（精确 / 后缀 / 根路由）覆盖，供根路由注册时避让。
+    fn overlaps_existing(&self, prefix: &str) -> bool {
+        if self.inner.http_routes.contains_key(prefix) {
+            return true;
+        }
+        if self.inner.http_prefix_routes.contains_key(prefix)
+            || self.inner.http_root_routes.contains_key(prefix)
+        {
+            return true;
+        }
+        // 已有更具体的子路由也视为已覆盖（本前缀之下不重复占位）
+        for e in self.inner.http_routes.iter() {
+            if Self::prefix_hits(prefix, e.key().as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 后缀模式注册时的覆盖：顶掉 `prefix` 之下的精确路由与更长的后缀前缀（不含根路由，
+    /// 根路由永远在最底层，由 lookup 顺序保证被后缀遮蔽，无需删除）。
+    fn overlap_sub_routes(&self, prefix: &str) {
+        let sub = |key: &str| -> bool {
+            key != prefix && Self::prefix_hits(prefix, key)
+        };
+        let mut del_exact = Vec::new();
+        for e in self.inner.http_routes.iter() {
+            if sub(e.key().as_str()) {
+                del_exact.push(e.key().clone());
+            }
+        }
+        for k in del_exact {
+            self.inner.http_routes.remove(&k);
+        }
+        let mut del_prefix = Vec::new();
+        for e in self.inner.http_prefix_routes.iter() {
+            if sub(e.key().as_str()) {
+                del_prefix.push(e.key().clone());
+            }
+        }
+        for k in del_prefix {
+            self.inner.http_prefix_routes.remove(&k);
+        }
     }
     pub fn lookup_ws(&self, path: &str) -> Option<String> {
         self.inner.ws_routes.get(path).map(|v| v.clone())

@@ -1,6 +1,7 @@
-//! 假 WebUI 插件：声明 http 能力，接管路径 "/"（精确匹配，不接管子路径）。
-//! 通过 MLBOT_SOCKET（NDJSON）与 mlbot 主程序通信：注册后进入读循环，
-//! 每收到一帧 http_request，无论 method/path 都回 200 + <h1>Hello MLBot!</h1>。
+//! 假 WebUI 插件：声明 http 能力，以**根路由模式**接管 "/"（http_root）。
+//! 根路由把自己置于最底层、不覆盖已有路由：任何没有被其它插件更具体路由命中的请求，
+//! 都会落到本插件，回 200 + <h1>Hello MLBot!</h1>。因此 /、/foo、/任意路径 都返回 Hello，
+//! 除非别的插件用精确或后缀模式抢先认领了对应路径。
 //!
 //! 运行前需由主程序拉起并注入 MLBOT_SOCKET；也可手动：
 //!   MLBOT_SOCKET=unix:./test/test.sock cargo run --manifest-path plugins/webui/Cargo.toml
@@ -16,12 +17,12 @@ async fn main() -> anyhow::Result<()> {
     let sock = std::env::var("MLBOT_SOCKET").expect("MLBOT_SOCKET 未设置");
     let mut conn = connect(&sock).await.expect("连接 MLBOT_SOCKET 失败");
 
-    // 注册：http 能力，精确接管 "/"（子路径不接管，交由框架空 200 兜底）
+    // 注册：http 能力，根路由模式接管 "/"（兜底，不覆盖他人路由）
     let reg = serde_json::json!({
         "type": "register",
         "id": PLUGIN_ID,
         "capabilities": ["http"],
-        "routes": { "http": ["/"] }
+        "routes": { "http_root": ["/"] }
     });
     conn.write_all(format!("{reg}\n").as_bytes()).await?;
 
