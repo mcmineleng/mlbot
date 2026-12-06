@@ -99,7 +99,6 @@ fn copy_dir(src: &str, dst_root: &str) {
     }
 }
 '''
-}
 
 # ---- 插件 ----
 [tasks.plugins]
@@ -198,4 +197,3 @@ fn copy_dir(src: &str, dst_root: &str) {
     }
 }
 '''
-}

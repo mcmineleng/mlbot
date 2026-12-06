@@ -58,4 +58,3 @@ fn main() {
     println!("[mlbot] main 产物已放入 {out_dir}/");
 }
 '''
-}
