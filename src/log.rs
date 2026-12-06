@@ -369,8 +369,8 @@ fn iso_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs();
-    let micros = d.subsec_micros();
-    let fallback = format!("1970-01-01T00:00:00.{micros:06}Z");
+    let centis = d.subsec_micros() / 10_000; // 亚秒只保留厘秒（2 位）
+    let fallback = format!("1970-01-01T00:00:00.{centis:02}Z");
     // civil-from-days（Howard Hinnant），全部走 checked，任一步 None 即回退
     let result = (|| -> Option<String> {
         let days = secs / 86400;
@@ -394,7 +394,7 @@ fn iso_now() -> String {
         let m = (sod % 3600) / 60;
         let s = sod % 60;
         Some(format!(
-            "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{micros:06}Z"
+            "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{centis:02}Z"
         ))
     })();
     result.unwrap_or(fallback)
