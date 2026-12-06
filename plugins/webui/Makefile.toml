@@ -24,5 +24,13 @@ ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
 out="outputs/${bin}-${arch}"
 rm -rf "$out"; mkdir -p "$out"
 cp "target/$prof/$bin$ext" "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/$bin$ext"
+# 盲拷 general/ 整个目录到 outputs/（general/manifest.toml 等），主 Makefile 原样照搬
+if [ -d "general" ]; then
+  rm -rf "outputs/general"; mkdir -p "outputs/general"
+  cp -r general/. "outputs/general/"
+  echo "[mlbot] webui general/ 已放入 outputs/general/"
+else
+  echo "[mlbot] 警告：未找到 general/ 目录，跳过 manifest 拷贝"
+fi
 echo "[mlbot] webui 产物已放入 $out/"
 '''

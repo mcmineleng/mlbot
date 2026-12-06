@@ -1,0 +1,9 @@
+[info]
+id = "webui"
+name = "假 WebUI 插件"
+author = "mineleng"
+desc = "以根路由模式接管 / 及其全部子路径，任何请求都回 <h1>Hello MLBot!</h1>，用作占位 WebUI。"
+
+[run]
+command.start = "webui"
+# 没有 stop 时发 plugins.exit 配置的信号（默认 SIGTERM）
