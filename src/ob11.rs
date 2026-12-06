@@ -63,7 +63,7 @@ async fn run_reverse_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
         Endpoint::Fd { fd } => {
             let stdl = fd_listen(*fd)?;
             let l = tokio::net::UnixListener::from_std(stdl)?;
-            log::emit(log::Ev::ReverseListenFd { fd, uri: spec.uri_full.clone() });
+            log::emit(log::Ev::ReverseListenFd { fd: *fd, uri: spec.uri_full.clone() });
             accept_unix_loop(bus, spec, l).await
         }
         #[cfg(not(unix))]
@@ -89,7 +89,7 @@ async fn accept_loop(
         tokio::spawn(async move {
             let accept = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request<()>, resp| {
                 if let Err(msg) = verify_token(req, &token) {
-                    log::emit(log::Ev::AdapterAuthFailed { peer: peer.to_string(), reason: msg });
+                    log::emit(log::Ev::AdapterAuthFailed { peer: peer.to_string(), reason: msg.clone() });
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
                         .body(Some(format!("{msg}\n")))
@@ -126,7 +126,7 @@ async fn accept_unix_loop(
         tokio::spawn(async move {
             let accept = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request<()>, resp| {
                 if let Err(msg) = verify_token(req, &token) {
-                    log::emit(log::Ev::AdapterAuthFailedUds { reason: msg });
+                    log::emit(log::Ev::AdapterAuthFailedUds { reason: msg.clone() });
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
                         .body(Some(format!("{msg}\n")))
@@ -258,7 +258,7 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
             }
             #[cfg(unix)]
             Endpoint::Fd { fd } => {
-                log::emit(log::Ev::ForwardConnectFd { fd, uri: spec.uri_full.clone() });
+                log::emit(log::Ev::ForwardConnectFd { fd: *fd, uri: spec.uri_full.clone() });
                 let stds = fd_stream(*fd)?;
                 let s = UnixStream::from_std(stds)?;
                 let req = build_req("ws://localhost/".into())?;
@@ -345,7 +345,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
     let v: Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(_) => {
-            log::emit(log::Ev::NonJsonFrame { text });
+            log::emit(log::Ev::NonJsonFrame { text: text.to_string() });
             return;
         }
     };
@@ -364,7 +364,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
             return;
         }
         // 无 echo 或未匹配到等待者：仅记日志
-        log::emit(log::Ev::ActionRespNoEcho { text });
+        log::emit(log::Ev::ActionRespNoEcho { text: text.to_string() });
         return;
     }
 
@@ -372,7 +372,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
     if v.get("post_type").and_then(|p| p.as_str()) == Some("meta_event") {
         let met = v.get("meta_event_type").and_then(|x| x.as_str()).unwrap_or("?");
         let sub = v.get("sub_type").and_then(|x| x.as_str()).unwrap_or("?");
-        log::emit(log::Ev::MetaEvent { met, sub });
+        log::emit(log::Ev::MetaEvent { met: met.to_string(), sub: sub.to_string() });
         return;
     }
 
@@ -387,12 +387,12 @@ async fn handle_frame(bus: &Bus, text: &str) {
             })
             .await;
         } else {
-            log::emit(log::Ev::NonMsgEvent { post });
+            log::emit(log::Ev::NonMsgEvent { post: post.to_string() });
         }
         return;
     }
 
-    log::emit(log::Ev::UnrecognizedFrame { text });
+    log::emit(log::Ev::UnrecognizedFrame { text: text.to_string() });
 }
 
 /// 插件 ActionCall -> OB11 action 帧。id 作为 echo 回收。

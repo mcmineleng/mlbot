@@ -65,7 +65,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("ws-client")
                 .to_string();
-            log::emit(log::Ev::WsUpgrade { path: path.clone(), owner });
+            log::emit(log::Ev::WsUpgrade { path: path.clone(), owner: owner.clone() });
             return ws.on_upgrade(move |socket| ws::proxy_connection(st, owner, path, peer, socket));
         }
     }

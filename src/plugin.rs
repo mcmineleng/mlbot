@@ -277,12 +277,12 @@ impl PluginManager {
                             rp.child = None;
                             rp.pid = Some(new_pid);
                         }
-                        log::emit(log::Ev::PluginRestartDone { id: id.clone(), pid: new_pid });
+                        log::emit(log::Ev::PluginRestartDone { id: id.to_string(), pid: new_pid });
                     } else {
-                        log::emit(log::Ev::PluginRestartNoPid { id: id.clone() });
+                        log::emit(log::Ev::PluginRestartNoPid { id: id.to_string() });
                     }
                 }
-                Err(err) => log::emit(log::Ev::PluginRestartCmdFailed { id: id.clone(), reason: err.to_string() }),
+                Err(err) => log::emit(log::Ev::PluginRestartCmdFailed { id: id.to_string(), reason: err.to_string() }),
             }
         } else {
             // 缺省：先停再交由上层重建
