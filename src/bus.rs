@@ -90,7 +90,7 @@ impl Bus {
             out,
         };
         self.inner.clients.insert(reg.id.clone(), client);
-        tracing::info!("插件已注册: {} caps={:?}", reg.id, reg.capabilities);
+        log::emit(log::Ev::PluginRegistered { id: reg.id.clone(), capabilities: reg.capabilities.clone() });
         Ok(())
     }
 
@@ -116,7 +116,7 @@ impl Bus {
                     self.inner.adapters.remove(p);
                 }
             }
-            tracing::info!("插件已注销: {}", id);
+            log::emit(log::Ev::PluginUnregistered { id: id.to_string() });
         }
     }
 
@@ -230,7 +230,7 @@ impl Bus {
             .map(|e| e.key().clone())
             .collect();
         if adapters.is_empty() {
-            tracing::warn!("无可用适配器，action {} 被丢弃", env.action);
+            log::emit(log::Ev::NoAdapterDrop { action: env.action.clone() });
             return;
         }
         for id in adapters {

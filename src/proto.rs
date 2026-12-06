@@ -161,6 +161,8 @@ pub enum Envelope {
     Event(EventDeliver),
     Action(ActionCall),
     ActionResponse(ActionResponse),
+    /// 插件 -> 主程序：一条结构化日志（载荷即 crate::log::LogEntry 的 JSON）。
+    Log(crate::log::LogEntry),
 }
 
 impl Envelope {

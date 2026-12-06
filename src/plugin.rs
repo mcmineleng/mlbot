@@ -71,7 +71,7 @@ impl PluginManager {
         let entries = config::load_plugins(base_dir)?;
         for e in entries {
             if let Err(err) = self.start_one(plugins_dir, &e).await {
-                tracing::error!("插件 {} 启动失败: {}", e.id, err);
+                log::emit(log::Ev::PluginStartFailed { id: e.id.clone(), reason: err.to_string() });
             }
         }
         Ok(())
@@ -117,7 +117,7 @@ impl PluginManager {
             }
         }
 
-        tracing::info!("插件已启动: {} (dir={})", e.id, pdir.display());
+        log::emit(log::Ev::PluginStarted { id: e.id.clone(), dir: pdir.display().to_string() });
         self.inner.lock().await.plugins.insert(e.id.clone(), rp);
         Ok(())
     }
@@ -208,9 +208,7 @@ impl PluginManager {
             if let Some(p) = reported {
                 Ok((None, Some(p)))
             } else {
-                tracing::warn!(
-                    "插件 start 命令已退出但未回传 PID，无法定位插件进程（如需请在脚本末尾 echo 守护进程 PID）"
-                );
+                log::emit(log::Ev::PluginStartNoPid);
                 Ok((None, None))
             }
         } else {
@@ -278,15 +276,12 @@ impl PluginManager {
                             rp.child = None;
                             rp.pid = Some(new_pid);
                         }
-                        tracing::info!("插件 {} 重启完成，新 PID={}", id, new_pid);
+                        log::emit(log::Ev::PluginRestartDone { id: id.clone(), pid: new_pid });
                     } else {
-                        tracing::warn!(
-                            "插件 {} 的 restart 命令未回传有效 PID，后续 stop/reload 可能无法定位进程",
-                            id
-                        );
+                        log::emit(log::Ev::PluginRestartNoPid { id: id.clone() });
                     }
                 }
-                Err(err) => tracing::error!("插件 {} restart 命令执行失败: {}", id, err),
+                Err(err) => log::emit(log::Ev::PluginRestartCmdFailed { id: id.clone(), reason: err.to_string() }),
             }
         } else {
             // 缺省：先停再交由上层重建

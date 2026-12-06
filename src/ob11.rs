@@ -49,20 +49,20 @@ async fn run_reverse_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
         Endpoint::Tcp { host, port, .. } => {
             let addr = format!("{host}:{port}");
             let l = tokio::net::TcpListener::bind(&addr).await?;
-            tracing::info!("OneBot v11 反向 WS 监听 {}", spec.uri_full);
+            log::emit(log::Ev::ReverseListen { uri: spec.uri_full.clone() });
             accept_loop(bus, spec, l, "tcp").await
         }
         #[cfg(unix)]
         Endpoint::Unix { path } => {
             let l = tokio::net::UnixListener::bind(path)?;
-            tracing::info!("OneBot v11 反向 WS 监听 {}", spec.uri_full);
+            log::emit(log::Ev::ReverseListen { uri: spec.uri_full.clone() });
             accept_unix_loop(bus, spec, l).await
         }
         #[cfg(unix)]
         Endpoint::Fd { fd } => {
             let stdl = fd_listen(*fd)?;
             let l = tokio::net::UnixListener::from_std(stdl)?;
-            tracing::info!("OneBot v11 反向 WS 监听 fd:{} ({})", fd, spec.uri_full);
+            log::emit(log::Ev::ReverseListenFd { fd, uri: spec.uri_full.clone() });
             accept_unix_loop(bus, spec, l).await
         }
         #[cfg(not(unix))]
@@ -84,27 +84,27 @@ async fn accept_loop(
         let bus = bus.clone();
         let spec = spec.clone();
         let token = spec.token.clone();
-        tracing::info!("适配器已连入: {peer} ({})", spec.uri_full);
+        log::emit(log::Ev::AdapterConnected { connected: spec.uri_full.clone(), mode: "server".into(), temp_address: peer.to_string() });
         tokio::spawn(async move {
             let accept = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request<()>, resp| {
                 if let Err(msg) = verify_token(req, &token) {
-                    tracing::warn!("适配器鉴权失败 {peer}: {msg}");
+                    log::emit(log::Ev::AdapterAuthFailed { peer: peer.to_string(), reason: msg });
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
                         .body(Some(format!("{msg}\n")))
                         .unwrap());
                 }
-                tracing::info!("适配器握手通过 {peer}");
+                log::emit(log::Ev::AdapterHandshakeOk { peer: peer.to_string() });
                 Ok(resp)
             })
             .await;
             match accept {
                 Ok(ws) => {
                     if let Err(e) = conn_loop(bus, ws, spec).await {
-                        tracing::warn!("适配器连接结束: {e}");
+                        log::emit(log::Ev::AdapterConnEnd { reason: e.to_string() });
                     }
                 }
-                Err(e) => tracing::warn!("适配器握手失败 {peer}: {e}"),
+                Err(e) => log::emit(log::Ev::AdapterHandshakeFailed { peer: peer.to_string(), reason: e.to_string() }),
             }
         });
     }
@@ -121,27 +121,27 @@ async fn accept_unix_loop(
         let bus = bus.clone();
         let spec = spec.clone();
         let token = spec.token.clone();
-        tracing::info!("适配器已连入: uds ({})", spec.uri_full);
+        log::emit(log::Ev::AdapterConnectedUds { uri: spec.uri_full.clone() });
         tokio::spawn(async move {
             let accept = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request<()>, resp| {
                 if let Err(msg) = verify_token(req, &token) {
-                    tracing::warn!("适配器鉴权失败 uds: {msg}");
+                    log::emit(log::Ev::AdapterAuthFailedUds { reason: msg });
                     return Err(tokio_tungstenite::tungstenite::http::Response::builder()
                         .status(401)
                         .body(Some(format!("{msg}\n")))
                         .unwrap());
                 }
-                tracing::info!("适配器握手通过 uds");
+                log::emit(log::Ev::AdapterHandshakeOkUds);
                 Ok(resp)
             })
             .await;
             match accept {
                 Ok(ws) => {
                     if let Err(e) = conn_loop(bus, ws, spec).await {
-                        tracing::warn!("适配器连接结束: {e}");
+                        log::emit(log::Ev::AdapterConnEnd { reason: e.to_string() });
                     }
                 }
-                Err(e) => tracing::warn!("适配器握手失败 uds: {e}"),
+                Err(e) => log::emit(log::Ev::AdapterHandshakeFailed { peer: "uds".into(), reason: e.to_string() }),
             }
         });
     }
@@ -237,7 +237,7 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
             Endpoint::Tcp { host, port, path } => {
                 let path = path.as_deref().unwrap_or("");
                 let url = format!("ws://{host}:{port}{path}");
-                tracing::info!("OneBot v11 正向 WS 连接 {}", spec.uri_full);
+                log::emit(log::Ev::ForwardConnect { uri: spec.uri_full.clone() });
                 let req = build_req(url)?;
                 match tokio_tungstenite::connect_async(req).await {
                     Ok((ws, _)) => conn_loop(bus.clone(), ws, spec.clone()).await,
@@ -246,7 +246,7 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
             }
             #[cfg(unix)]
             Endpoint::Unix { path } => {
-                tracing::info!("OneBot v11 正向 WS 连接 {}", spec.uri_full);
+                log::emit(log::Ev::ForwardConnect { uri: spec.uri_full.clone() });
                 let path = path.clone();
                 let req = build_req("ws://localhost/".into())?;
                 let s = UnixStream::connect(&path).await?;
@@ -257,7 +257,7 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
             }
             #[cfg(unix)]
             Endpoint::Fd { fd } => {
-                tracing::info!("OneBot v11 正向 WS 连接 fd:{} ({})", fd, spec.uri_full);
+                log::emit(log::Ev::ForwardConnectFd { fd, uri: spec.uri_full.clone() });
                 let stds = fd_stream(*fd)?;
                 let s = UnixStream::from_std(stds)?;
                 let req = build_req("ws://localhost/".into())?;
@@ -273,9 +273,9 @@ async fn run_forward_ws(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()>
         };
 
         if let Err(e) = res {
-            tracing::warn!("正向 WS 连接结束: {e}");
+            log::emit(log::Ev::ForwardConnEnd { reason: e.to_string() });
         }
-        tracing::info!("2s 后重连 {}", spec.uri_full);
+        log::emit(log::Ev::ReconnectLater { uri: spec.uri_full.clone() });
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
@@ -322,11 +322,11 @@ where
                 }
                 Ok(tokio_tungstenite::tungstenite::Message::Close(c)) => {
                     let code = c.as_ref().map(|f| f.code.into()).unwrap_or(1000);
-                    tracing::info!("适配器关闭连接 code={code} ({})", spec.uri_full);
+                    log::emit(log::Ev::AdapterClosed { code, uri: spec.uri_full.clone() });
                     break;
                 }
                 Err(e) => {
-                    tracing::warn!("WS 读错误: {e}");
+                    log::emit(log::Ev::WsReadError { reason: e.to_string() });
                     break;
                 }
                 _ => {}
@@ -344,7 +344,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
     let v: Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(_) => {
-            tracing::debug!("非 JSON 帧，忽略: {text}");
+            log::emit(log::Ev::NonJsonFrame { text });
             return;
         }
     };
@@ -363,7 +363,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
             return;
         }
         // 无 echo 或未匹配到等待者：仅记日志
-        tracing::debug!("动作响应（无匹配 echo）: {text}");
+        log::emit(log::Ev::ActionRespNoEcho { text });
         return;
     }
 
@@ -371,7 +371,7 @@ async fn handle_frame(bus: &Bus, text: &str) {
     if v.get("post_type").and_then(|p| p.as_str()) == Some("meta_event") {
         let met = v.get("meta_event_type").and_then(|x| x.as_str()).unwrap_or("?");
         let sub = v.get("sub_type").and_then(|x| x.as_str()).unwrap_or("?");
-        tracing::debug!("meta_event {met}/{sub}");
+        log::emit(log::Ev::MetaEvent { met, sub });
         return;
     }
 
@@ -386,12 +386,12 @@ async fn handle_frame(bus: &Bus, text: &str) {
             })
             .await;
         } else {
-            tracing::debug!("非消息事件 post_type={post}，忽略");
+            log::emit(log::Ev::NonMsgEvent { post });
         }
         return;
     }
 
-    tracing::debug!("未识别帧: {text}");
+    log::emit(log::Ev::UnrecognizedFrame { text });
 }
 
 /// 插件 ActionCall -> OB11 action 帧。id 作为 echo 回收。

@@ -64,7 +64,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("ws-client")
                 .to_string();
-            tracing::info!("WS 升级转发 {} -> {}", path, owner);
+            log::emit(log::Ev::WsUpgrade { path: path.clone(), owner });
             return ws.on_upgrade(move |socket| ws::proxy_connection(st, owner, path, peer, socket));
         }
     }

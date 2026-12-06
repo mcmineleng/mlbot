@@ -325,7 +325,7 @@ fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
         let end = if j < bytes.len() { j + 1 } else { j };
         match std::env::var(&name) {
             Ok(v) => out.push_str(&v),
-            Err(_) => tracing::warn!("环境变量 {} 未设置，展开为空", name),
+            Err(_) => log::emit(log::Ev::EnvUnset { name: name.clone() }),
         }
         end - i
     } else {
@@ -342,7 +342,7 @@ fn expand_dollar(bytes: &[char], i: usize, out: &mut String) -> usize {
         }
         match std::env::var(&name) {
             Ok(v) => out.push_str(&v),
-            Err(_) => tracing::warn!("环境变量 {} 未设置，展开为空", name),
+            Err(_) => log::emit(log::Ev::EnvUnset { name: name.clone() }),
         }
         j - i
     }
@@ -584,10 +584,7 @@ pub fn load_plugins(base_dir: &Path) -> anyhow::Result<Vec<PluginEntry>> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // 没有插件是合法状态：不报错，按空列表继续。
-            tracing::warn!(
-                "未找到 {}，按空插件列表启动（无插件运行）",
-                path.display()
-            );
+            log::emit(log::Ev::PluginsFileMissing { path: path.display().to_string() });
             return Ok(Vec::new());
         }
         Err(e) => {

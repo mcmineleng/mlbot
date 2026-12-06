@@ -13,7 +13,7 @@ use crate::proto::{Envelope, RegisterOk};
 
 pub async fn serve(se: &SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
     let listener = crate::net::listen(&se.ep)?;
-    tracing::info!("万能 socket 监听: {}", se.as_socket_str());
+    log::emit(log::Ev::UniversalListen { uri: se.as_socket_str() });
     loop {
         let (stream, _) = match &listener {
             Listener::Tcp(l) => {
@@ -29,7 +29,7 @@ pub async fn serve(se: &SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
         let peer = stream_peer(&stream);
         tokio::spawn(async move {
             if let Err(e) = handle_conn(stream, bus, peer).await {
-                tracing::debug!("插件连接结束: {}", e);
+                log::emit(log::Ev::PluginConnEnd { reason: e.to_string() });
             }
         });
     }
@@ -97,6 +97,7 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
                     let bus2 = bus.clone();
                     tokio::spawn(async move { crate::dispatch::dispatch(&bus2, "/", &ev).await });
                 }
+                Envelope::Log(entry) => log::emit_plugin(entry),
                 _ => {}
             }
         });

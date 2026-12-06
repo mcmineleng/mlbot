@@ -1,0 +1,408 @@
+//! 结构化日志。
+//!
+//! 事件在产生处被描述成 [`Ev`]（框架自带日志），或由插件经万能 socket 送来一个
+//! [`LogEntry`]。两者最终都按启动模式渲染：
+//! - [`Mode::Text`]：人类可读一行，写 stderr（可上色）；
+//! - [`Mode::Json`]：一行 JSON `{"time","level","source","target"[,"msg"],"data"}`，写 stdout，不上色；
+//! - [`Mode::Both`]：两边都写。
+//!
+//! 约定：
+//! - `source` 标识来源，框架固定为 `"mlbot"`，插件用它自己的 id（因此不允许插件叫 mlbot）；
+//! - `target` 是自由文本（任意内容），不再是 `mod::sub` 形式；
+//! - 框架日志的 `msg` 由框架自己渲染（JSON 里不输出 msg）；
+//! - 插件日志只有插件知道该渲染成什么文本，故插件必须带 `msg`，框架原样转发/渲染。
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum Level {
+    Debug = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+}
+
+impl Level {
+    fn as_str(self) -> &'static str {
+        match self {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Mode {
+    Text = 0,
+    Json = 1,
+    Both = 2,
+}
+
+static MODE: AtomicU8 = AtomicU8::new(Mode::Text as u8);
+static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+static USE_COLOR: AtomicBool = AtomicBool::new(false);
+
+/// 框架日志的 source 固定值。插件不允许使用这个名字。
+pub const FRAMEWORK_SOURCE: &str = "mlbot";
+
+/// 一行结构化日志（也是万能 socket 上 `log` 帧的载荷）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub time: String,
+    pub level: Level,
+    pub source: String,
+    pub target: String,
+    /// 人类可读文本。框架日志 JSON 不输出（框架自行渲染）；插件日志必须带。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    #[serde(default)]
+    pub data: Map<String, Value>,
+}
+
+/// 由启动参数初始化日志子系统，只调用一次。
+pub fn init(json: bool, json_log: bool, use_color: bool, max_level: Level) {
+    let mode = match (json, json_log) {
+        (true, true) => Mode::Both,
+        (true, false) => Mode::Json,
+        _ => Mode::Text,
+    };
+    MODE.store(mode as u8, Ordering::Relaxed);
+    MAX_LEVEL.store(max_level as u8, Ordering::Relaxed);
+    USE_COLOR.store(use_color, Ordering::Relaxed);
+}
+
+/// 从 RUST_LOG 粗略推断最低级别，默认 info。
+pub fn level_from_env() -> Level {
+    let Ok(s) = std::env::var("RUST_LOG") else {
+        return Level::Info;
+    };
+    let s = s.to_lowercase();
+    if s.contains("debug") || s.contains("trace") {
+        Level::Debug
+    } else if s.contains("error") {
+        Level::Error
+    } else if s.contains("warn") {
+        Level::Warn
+    } else {
+        Level::Info
+    }
+}
+
+// ---------- ANSI 颜色 ----------
+const C_RESET: &str = "\x1b[0m";
+const C_DIM: &str = "\x1b[2m";
+const C_GREEN: &str = "\x1b[32m";
+const C_YELLOW: &str = "\x1b[33m";
+const C_RED: &str = "\x1b[31m";
+
+fn color_level(l: Level) -> &'static str {
+    match l {
+        Level::Info => C_GREEN,
+        Level::Warn => C_YELLOW,
+        Level::Error => C_RED,
+        Level::Debug => "",
+    }
+}
+
+/// 结构化事件（框架自带日志）。`target` 为自由文本，`text()` 为人类可读渲染。
+pub enum Ev {
+    // ---- main ----
+    Boot { mlbot_socket: String, plugins_dir: String },
+    UniversalListenFailed { uri: String, reason: String },
+    HttpListenFailed { uri: String, reason: String },
+    AdapterStartFailed { kind: String, uri: String, reason: String },
+    ShutdownSignal,
+    // ---- server ----
+    UniversalListen { uri: String },
+    PluginConnEnd { reason: String },
+    // ---- ob11 ----
+    ReverseListen { uri: String },
+    ReverseListenFd { fd: i32, uri: String },
+    ForwardConnect { uri: String },
+    ForwardConnectFd { fd: i32, uri: String },
+    AdapterConnected { connected: String, mode: String, temp_address: String },
+    AdapterConnectedUds { uri: String },
+    AdapterAuthFailed { peer: String, reason: String },
+    AdapterAuthFailedUds { reason: String },
+    AdapterHandshakeOk { peer: String },
+    AdapterHandshakeOkUds,
+    AdapterConnEnd { reason: String },
+    AdapterHandshakeFailed { peer: String, reason: String },
+    ForwardConnEnd { reason: String },
+    ReconnectLater { uri: String },
+    AdapterClosed { code: u16, uri: String },
+    WsReadError { reason: String },
+    NonJsonFrame { text: String },
+    ActionRespNoEcho { text: String },
+    MetaEvent { met: String, sub: String },
+    NonMsgEvent { post: String },
+    UnrecognizedFrame { text: String },
+    // ---- plugin ----
+    PluginStartFailed { id: String, reason: String },
+    PluginStarted { id: String, dir: String },
+    PluginStartNoPid,
+    PluginRestartDone { id: String, pid: u32 },
+    PluginRestartNoPid { id: String },
+    PluginRestartCmdFailed { id: String, reason: String },
+    // ---- bus / codec / config / http ----
+    PluginRegistered { id: String, capabilities: Vec<String> },
+    PluginUnregistered { id: String },
+    NoAdapterDrop { action: String },
+    BadFrame { reason: String, line: String },
+    ReadConnEnd { reason: String },
+    SerializeFailed { reason: String },
+    EnvUnset { name: String },
+    PluginsFileMissing { path: String },
+    WsUpgrade { path: String, owner: String },
+}
+
+impl Ev {
+    pub fn level(&self) -> Level {
+        use Ev::*;
+        match self {
+            Boot { .. } | UniversalListen { .. } | ReverseListen { .. } | ReverseListenFd { .. }
+            | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
+            | AdapterConnectedUds { .. } | AdapterHandshakeOk { .. } | AdapterHandshakeOkUds
+            | ReconnectLater { .. } | ShutdownSignal | PluginStarted { .. }
+            | PluginRestartDone { .. } | PluginRegistered { .. } | PluginUnregistered { .. }
+            | ReadConnEnd { .. } | WsUpgrade { .. } => Level::Info,
+            NonJsonFrame { .. } | ActionRespNoEcho { .. } | MetaEvent { .. }
+            | NonMsgEvent { .. } | UnrecognizedFrame { .. } | PluginConnEnd { .. } => Level::Debug,
+            _ => Level::Warn,
+        }
+    }
+
+    /// 自由文本 target（不再是 mod::sub 形式）。
+    pub fn target(&self) -> &'static str {
+        use Ev::*;
+        match self {
+            Boot { .. } | ShutdownSignal => "启动",
+            UniversalListen { .. } | UniversalListenFailed { .. } => "万能socket",
+            HttpListenFailed { .. } | WsUpgrade { .. } => "http",
+            AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
+            | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
+            | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
+            | AdapterHandshakeOk { .. } | AdapterHandshakeOkUds | AdapterConnEnd { .. }
+            | AdapterHandshakeFailed { .. } | ForwardConnEnd { .. } | ReconnectLater { .. }
+            | AdapterClosed { .. } | WsReadError { .. } | NonJsonFrame { .. }
+            | ActionRespNoEcho { .. } | MetaEvent { .. } | NonMsgEvent { .. }
+            | UnrecognizedFrame { .. } => "适配器",
+            PluginStartFailed { .. } | PluginStarted { .. } | PluginStartNoPid
+            | PluginRestartDone { .. } | PluginRestartNoPid { .. }
+            | PluginRestartCmdFailed { .. } => "插件",
+            PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "总线",
+            BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "编解码",
+            EnvUnset { .. } | PluginsFileMissing { .. } => "配置",
+        }
+    }
+
+    /// 人类可读文本（仅 Text 模式用；JSON 不输出 msg）。
+    pub fn text(&self) -> String {
+        use Ev::*;
+        match self {
+            Boot { mlbot_socket, plugins_dir } =>
+                format!("mlbot 启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"),
+            UniversalListenFailed { uri, reason } => format!("万能 socket {uri} 监听失败: {reason}"),
+            HttpListenFailed { uri, reason } => format!("HTTP {uri} 监听失败: {reason}"),
+            AdapterStartFailed { kind, uri, reason } => format!("适配器 {kind} {uri} 失败: {reason}"),
+            ShutdownSignal => "收到退出信号，优雅关闭插件…".into(),
+            UniversalListen { uri } => format!("万能 socket 监听: {uri}"),
+            PluginConnEnd { reason } => format!("插件连接结束: {reason}"),
+            ReverseListen { uri } => format!("OneBot v11 反向 WS 监听 {uri}"),
+            ReverseListenFd { fd, uri } => format!("OneBot v11 反向 WS 监听 fd:{fd} ({uri})"),
+            ForwardConnect { uri } => format!("OneBot v11 正向 WS 连接 {uri}"),
+            ForwardConnectFd { fd, uri } => format!("OneBot v11 正向 WS 连接 fd:{fd} ({uri})"),
+            AdapterConnected { connected, mode, temp_address } =>
+                format!("适配器已连入: {temp_address} ({connected}) mode={mode}"),
+            AdapterConnectedUds { uri } => format!("适配器已连入: uds ({uri})"),
+            AdapterAuthFailed { peer, reason } => format!("适配器鉴权失败 {peer}: {reason}"),
+            AdapterAuthFailedUds { reason } => format!("适配器鉴权失败 uds: {reason}"),
+            AdapterHandshakeOk { peer } => format!("适配器握手通过 {peer}"),
+            AdapterHandshakeOkUds => "适配器握手通过 uds".into(),
+            AdapterConnEnd { reason } => format!("适配器连接结束: {reason}"),
+            AdapterHandshakeFailed { peer, reason } => format!("适配器握手失败 {peer}: {reason}"),
+            ForwardConnEnd { reason } => format!("正向 WS 连接结束: {reason}"),
+            ReconnectLater { uri } => format!("2s 后重连 {uri}"),
+            AdapterClosed { code, uri } => format!("适配器关闭连接 code={code} ({uri})"),
+            WsReadError { reason } => format!("WS 读错误: {reason}"),
+            NonJsonFrame { text } => format!("非 JSON 帧，忽略: {text}"),
+            ActionRespNoEcho { text } => format!("动作响应（无匹配 echo）: {text}"),
+            MetaEvent { met, sub } => format!("meta_event {met}/{sub}"),
+            NonMsgEvent { post } => format!("非消息事件 post_type={post}，忽略"),
+            UnrecognizedFrame { text } => format!("未识别帧: {text}"),
+            PluginStartFailed { id, reason } => format!("插件 {id} 启动失败: {reason}"),
+            PluginStarted { id, dir } => format!("插件已启动: {id} (dir={dir})"),
+            PluginStartNoPid =>
+                "插件 start 命令已退出但未回传 PID，无法定位插件进程（如需请在脚本末尾 echo 守护进程 PID）".into(),
+            PluginRestartDone { id, pid } => format!("插件 {id} 重启完成，新 PID={pid}"),
+            PluginRestartNoPid { id } =>
+                format!("插件 {id} 的 restart 命令未回传有效 PID，后续 stop/reload 可能无法定位进程"),
+            PluginRestartCmdFailed { id, reason } => format!("插件 {id} restart 命令执行失败: {reason}"),
+            PluginRegistered { id, capabilities } => format!("插件已注册: {id} caps={:?}", capabilities),
+            PluginUnregistered { id } => format!("插件已注销: {id}"),
+            NoAdapterDrop { action } => format!("无可用适配器，action {action} 被丢弃"),
+            BadFrame { reason, line } => format!("非法帧忽略: {reason} line={line}"),
+            ReadConnEnd { reason } => format!("读连接结束: {reason}"),
+            SerializeFailed { reason } => format!("序列化失败: {reason}"),
+            EnvUnset { name } => format!("环境变量 {name} 未设置，展开为空"),
+            PluginsFileMissing { path } => format!("未找到 {path}，按空插件列表启动（无插件运行）"),
+            WsUpgrade { path, owner } => format!("WS 升级转发 {path} -> {owner}"),
+        }
+    }
+
+    /// 结构化 data（JSON 模式用）。每种事件字段不同。
+    pub fn data(&self) -> Map<String, Value> {
+        use Ev::*;
+        let mut m = Map::new();
+        macro_rules! put {
+            ($($k:ident = $v:expr),* $(,)?) => {{ $( m.insert(stringify!($k).into(), json_val($v)); )* }};
+        }
+        match self {
+            Boot { mlbot_socket, plugins_dir } => put! { mlbot_socket = mlbot_socket.clone(), plugins_dir = plugins_dir.clone() },
+            UniversalListenFailed { uri, reason } => put! { uri = uri.clone(), reason = reason.clone() },
+            HttpListenFailed { uri, reason } => put! { uri = uri.clone(), reason = reason.clone() },
+            AdapterStartFailed { kind, uri, reason } => put! { kind = kind.clone(), uri = uri.clone(), reason = reason.clone() },
+            ShutdownSignal => {}
+            UniversalListen { uri } => put! { uri = uri.clone() },
+            PluginConnEnd { reason } => put! { reason = reason.clone() },
+            ReverseListen { uri } => put! { uri = uri.clone() },
+            ReverseListenFd { fd, uri } => put! { fd = *fd, uri = uri.clone() },
+            ForwardConnect { uri } => put! { uri = uri.clone() },
+            ForwardConnectFd { fd, uri } => put! { fd = *fd, uri = uri.clone() },
+            AdapterConnected { connected, mode, temp_address } => put! { connected = connected.clone(), mode = mode.clone(), temp_address = temp_address.clone() },
+            AdapterConnectedUds { uri } => put! { uri = uri.clone() },
+            AdapterAuthFailed { peer, reason } => put! { peer = peer.clone(), reason = reason.clone() },
+            AdapterAuthFailedUds { reason } => put! { reason = reason.clone() },
+            AdapterHandshakeOk { peer } => put! { peer = peer.clone() },
+            AdapterHandshakeOkUds => {}
+            AdapterConnEnd { reason } => put! { reason = reason.clone() },
+            AdapterHandshakeFailed { peer, reason } => put! { peer = peer.clone(), reason = reason.clone() },
+            ForwardConnEnd { reason } => put! { reason = reason.clone() },
+            ReconnectLater { uri } => put! { uri = uri.clone() },
+            AdapterClosed { code, uri } => put! { code = *code, uri = uri.clone() },
+            WsReadError { reason } => put! { reason = reason.clone() },
+            NonJsonFrame { text } => put! { text = text.clone() },
+            ActionRespNoEcho { text } => put! { text = text.clone() },
+            MetaEvent { met, sub } => put! { met = met.clone(), sub = sub.clone() },
+            NonMsgEvent { post } => put! { post = post.clone() },
+            UnrecognizedFrame { text } => put! { text = text.clone() },
+            PluginStartFailed { id, reason } => put! { id = id.clone(), reason = reason.clone() },
+            PluginStarted { id, dir } => put! { id = id.clone(), dir = dir.clone() },
+            PluginStartNoPid => {}
+            PluginRestartDone { id, pid } => put! { id = id.clone(), pid = *pid },
+            PluginRestartNoPid { id } => put! { id = id.clone() },
+            PluginRestartCmdFailed { id, reason } => put! { id = id.clone(), reason = reason.clone() },
+            PluginRegistered { id, capabilities } => {
+                put! { id = id.clone() };
+                m.insert("capabilities".into(), Value::Array(capabilities.iter().cloned().map(Value::String).collect()));
+            }
+            PluginUnregistered { id } => put! { id = id.clone() },
+            NoAdapterDrop { action } => put! { action = action.clone() },
+            BadFrame { reason, line } => put! { reason = reason.clone(), line = line.clone() },
+            ReadConnEnd { reason } | SerializeFailed { reason } => put! { reason = reason.clone() },
+            EnvUnset { name } => put! { name = name.clone() },
+            PluginsFileMissing { path } => put! { path = path.clone() },
+            WsUpgrade { path, owner } => put! { path = path.clone(), owner = owner.clone() },
+        }
+        m
+    }
+}
+
+fn json_val(v: impl Into<Value>) -> Value {
+    v.into()
+}
+
+/// 由 SystemTime 生成 UTC RFC3339 时间戳（微秒精度）。
+fn iso_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let micros = d.subsec_micros();
+    let days = secs.div_euclid(86400);
+    let mut z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_097 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) as u32;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let mon = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if mon <= 2 { y + 1 } else { y };
+    let sod = secs.rem_euclid(86400);
+    let h = sod / 3600;
+    let m = (sod % 3600) / 60;
+    let s = sod % 60;
+    format!("{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{micros:06}Z")
+}
+
+/// 文本行渲染（stderr）。
+fn print_text(time: &str, lvl: Level, target: &str, msg: &str) {
+    if USE_COLOR.load(Ordering::Relaxed) {
+        let c = color_level(lvl);
+        eprintln!("{C_DIM}{time}{C_RESET} {c}{:>5}{C_RESET} {C_DIM}{target}{C_RESET}: {msg}",
+            lvl.as_str());
+    } else {
+        eprintln!("{time} {} {target}: {msg}", lvl.as_str());
+    }
+}
+
+/// JSON 行渲染（stdout）。msg 为 None 时不输出该字段。
+fn print_json(entry: &LogEntry) {
+    if let Ok(s) = serde_json::to_string(entry) {
+        println!("{s}");
+    }
+}
+
+/// 发出一条框架结构化事件。
+pub fn emit(ev: Ev) {
+    let mode = MODE.load(Ordering::Relaxed);
+    let lvl = ev.level();
+    if lvl < MAX_LEVEL.load(Ordering::Relaxed) {
+        return;
+    }
+    if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
+        print_text(&iso_now(), lvl, ev.target(), &ev.text());
+    }
+    if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
+        let entry = LogEntry {
+            time: iso_now(),
+            level: lvl,
+            source: FRAMEWORK_SOURCE.into(),
+            target: ev.target().into(),
+            msg: None,
+            data: ev.data(),
+        };
+        print_json(&entry);
+    }
+}
+
+/// 渲染一条来自插件的日志（经万能 socket 收到）。插件已带 msg。
+/// 若插件自称 source=mlbot 会被拒绝（保留给框架）。
+pub fn emit_plugin(mut entry: LogEntry) {
+    if entry.source == FRAMEWORK_SOURCE {
+        return;
+    }
+    let mode = MODE.load(Ordering::Relaxed);
+    if entry.level < MAX_LEVEL.load(Ordering::Relaxed) {
+        return;
+    }
+    if entry.time.is_empty() {
+        entry.time = iso_now();
+    }
+    if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
+        let msg = entry.msg.clone().unwrap_or_default();
+        print_text(&entry.time, entry.level, &entry.target, &msg);
+    }
+    if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
+        print_json(&entry);
+    }
+}

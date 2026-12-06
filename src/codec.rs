@@ -22,11 +22,11 @@ where
                 }
                 match serde_json::from_str::<Envelope>(line) {
                     Ok(env) => on_msg(env),
-                    Err(e) => tracing::warn!("非法帧忽略: {} line={}", e, line),
+                    Err(e) => log::emit(log::Ev::BadFrame { reason: e.to_string(), line: line.to_string() }),
                 }
             }
             Err(e) => {
-                tracing::debug!("读连接结束: {}", e);
+                log::emit(log::Ev::ReadConnEnd { reason: e.to_string() });
                 break;
             }
         }
@@ -47,7 +47,7 @@ where
                 }
                 let _ = writer.flush().await;
             }
-            Err(e) => tracing::warn!("序列化失败: {}", e),
+            Err(e) => log::emit(log::Ev::SerializeFailed { reason: e.to_string() }),
         }
     }
 }
