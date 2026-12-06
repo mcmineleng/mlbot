@@ -378,13 +378,19 @@ async fn handle_frame(bus: &Bus, text: &str) {
     // 事件：OB11 顶层 post_type = message / notice / request
     if let Some(post) = v.get("post_type").and_then(|p| p.as_str()) {
         if post == "message" {
-            bus.broadcast_event(crate::proto::EventDeliver {
+            let ev = crate::proto::EventDeliver {
                 r#type: "event".into(),
                 id: Some(uuid()),
                 platform: "ob11".into(),
                 payload: v,
-            })
-            .await;
+            };
+            // 先广播给声明 event 能力的插件
+            bus.broadcast_event(ev.clone()).await;
+            // 再跑框架内置指令（/id、/help、插件指令转发），否则反向 WS 来的消息不会命中内置指令
+            let bus2 = bus.clone();
+            let prefix = bus.command_prefix();
+            let ev2 = ev.clone();
+            tokio::spawn(async move { crate::dispatch::dispatch(&bus2, &prefix, &ev2).await });
         } else {
             log::emit(log::Ev::NonMsgEvent { post: post.to_string() });
         }

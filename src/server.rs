@@ -96,7 +96,8 @@ async fn handle_conn(stream: crate::net::Stream, bus: Bus, _peer: String) -> any
                 Envelope::Event(ev) => {
                     // 适配器插件投递平台事件 -> 分发指令
                     let bus2 = bus.clone();
-                    tokio::spawn(async move { crate::dispatch::dispatch(&bus2, "/", &ev).await });
+                    let prefix = bus.command_prefix();
+                    tokio::spawn(async move { crate::dispatch::dispatch(&bus2, &prefix, &ev).await });
                 }
                 Envelope::Log(entry) => log::emit_plugin(entry),
                 _ => {}

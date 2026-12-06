@@ -41,6 +41,8 @@ struct Inner {
     ws_conns: DashMap<String, mpsc::Sender<Envelope>>,
     /// 适配器（OB11）action 发送端：echo, action 帧
     action_tx: tokio::sync::Mutex<Option<mpsc::Sender<(String, serde_json::Value)>>>,
+    /// 指令前缀（如 "/"），由配置注入，dispatch 命中内置指令时使用
+    command_prefix: std::sync::RwLock<String>,
 }
 
 impl Bus {
@@ -55,8 +57,19 @@ impl Bus {
                 pending: DashMap::new(),
                 ws_conns: DashMap::new(),
                 action_tx: tokio::sync::Mutex::new(None),
+                command_prefix: std::sync::RwLock::new("/".into()),
             }),
         }
+    }
+
+    pub fn set_command_prefix(&self, p: String) {
+        if let Ok(mut g) = self.inner.command_prefix.write() {
+            *g = p;
+        }
+    }
+
+    pub fn command_prefix(&self) -> String {
+        self.inner.command_prefix.read().map(|g| g.clone()).unwrap_or_else(|_| "/".into())
     }
 
     pub fn register(&self, reg: Register, out: mpsc::Sender<Envelope>) -> Result<(), String> {

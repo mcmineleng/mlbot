@@ -85,6 +85,7 @@ async fn run(_flags: Flags) -> anyhow::Result<()> {
     });
 
     let bus = bus::Bus::new();
+    bus.set_command_prefix(cfg.command_prefix.clone());
 
     // 万能 socket（可多绑）
     for se in &cfg.event {
