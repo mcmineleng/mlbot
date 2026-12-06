@@ -32,5 +32,7 @@ if [ -d "general" ]; then
 else
   echo "[mlbot] 警告：未找到 general/ 目录，跳过 manifest 拷贝"
 fi
+# 打包描述交给根 `cargo make pkg`：cd 进 outputs 执行 package.toml 默认任务生成 package.zip
+cp -f package.toml outputs/package.toml && echo "[mlbot] webui package.toml 已放入 outputs/"
 echo "[mlbot] webui 产物已放入 $out/"
 '''

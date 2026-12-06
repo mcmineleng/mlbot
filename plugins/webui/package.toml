@@ -1,0 +1,18 @@
+# 插件打包描述（由插件 Makefile 拷到 outputs/，随插件产物一起盲搬到
+# outputs/plugins/webui/；根 `cargo make pkg` 会 cd 进该目录执行本文件的默认任务，
+# 产出 package.zip，最后被搬成 outputs/package/webui.zip）
+[tasks.default]
+description = "把当前目录（插件产物目录）压成 package.zip"
+script_runner = "@shell"
+script = '''
+set -e
+here="$(pwd)"
+echo "[webui] 打包插件目录: $here"
+rm -f package.zip
+if command -v zip >/dev/null 2>&1; then
+  zip -rq package.zip . -x 'package.zip' -x '*.sock'
+else
+  echo "未找到 zip 命令，无法打包"; exit 1
+fi
+echo "[webui] 已生成 $here/package.zip"
+'''

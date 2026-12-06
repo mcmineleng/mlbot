@@ -82,3 +82,51 @@ for name in $plugins; do
 done
 echo "[mlbot] 插件产物已放入 outputs/plugins/"
 '''
+
+# ---- 打包 ----
+# cargo make pkg                      -> release 打包全部插件
+# cargo make pkg debug                -> debug 打包全部插件
+# cargo make pkg webui                -> release 只打包 webui
+# cargo make pkg debug webui foo      -> debug 打包指定插件
+# 流程：先跑 plugins（同 profile）-> 检查 outputs/plugins/<id>/package.toml
+#       -> cd 进该目录执行其默认任务 -> 产出 package.zip -> 搬到 outputs/package/<id>.zip
+[tasks.pkg]
+description = "打包插件：可跟 debug/release，随后可跟若干插件名；缺省打包全部"
+script_runner = "@shell"
+script = '''
+prof="${MLBOT_PROFILE:-release}"
+plugins=""
+for tok in ${CARGO_MAKE_TASK_ARGS}; do
+  case "$tok" in
+    debug) prof=debug ;;
+    release) prof=release ;;
+    *) plugins="$plugins $tok" ;;
+  esac
+done
+if [ -z "$plugins" ]; then
+  echo "[mlbot] pkg 先构建全部插件"
+  cargo make plugins "$prof" || exit 1
+else
+  echo "[mlbot] pkg 先构建插件：$plugins"
+  cargo make plugins "$prof" $plugins || exit 1
+fi
+if [ -z "$plugins" ]; then
+  for d in plugins/*/; do
+    [ -f "$d/Cargo.toml" ] && [ -f "$d/Makefile.toml" ] || continue
+    plugins="$plugins $(basename "$d")"
+  done
+fi
+mkdir -p outputs/package
+for name in $plugins; do
+  pdir="outputs/plugins/$name"
+  if [ ! -f "$pdir/package.toml" ]; then
+    echo "[mlbot] 跳过 $name：缺少 $pdir/package.toml（插件 Makefile 需把它放进 outputs）"
+    continue
+  fi
+  rm -f "$pdir/package.zip"
+  ( cd "$pdir" && cargo make --makefile package.toml ) || exit 1
+  [ -f "$pdir/package.zip" ] || { echo "[mlbot] $name：package.toml 执行完未生成 package.zip"; exit 1; }
+  cp -f "$pdir/package.zip" "outputs/package/$name.zip"
+  echo "[mlbot] 已打包 outputs/package/$name.zip"
+done
+'''

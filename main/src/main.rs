@@ -5,7 +5,9 @@ mod bus;
 mod codec;
 mod config;
 mod dispatch;
+mod arch;
 mod http;
+pub(crate) mod install;
 pub(crate) mod log;
 mod net;
 mod ob11;
@@ -28,15 +30,20 @@ struct Flags {
     json: bool,
     /// --json-log：配合 --json 使用，两边都写（stdout JSON + stderr 文本）。
     json_log: bool,
+    install_zip: Option<std::path::PathBuf>,
+    install_into: Option<std::path::PathBuf>,
 }
 
 impl Flags {
     fn parse() -> Self {
-        let mut f = Flags { json: false, json_log: false };
-        for a in std::env::args().skip(1) {
+        let mut f = Flags { json: false, json_log: false, install_zip: None, install_into: None };
+        let mut it = std::env::args().skip(1);
+        while let Some(a) = it.next() {
             match a.as_str() {
                 "--json" => f.json = true,
                 "--json-log" => f.json_log = true,
+                "install" => f.install_zip = it.next().map(std::path::PathBuf::from),
+                "--into" => f.install_into = it.next().map(std::path::PathBuf::from),
                 _ => {}
             }
         }
@@ -69,6 +76,20 @@ fn log_use_color() -> bool {
 fn main() {
     let flags = Flags::parse();
     hide_ctrl_c_echo();
+    if let Some(zip) = flags.install_zip.clone() {
+        let cfg = config::Config::load().unwrap_or_default();
+        let opts = install::InstallOpts { zip, into: flags.install_into.clone() };
+        match install::run(opts, &cfg.plugins_dir).await {
+            Ok(dir) => {
+                println!("{}", dir.display());
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("安装失败: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
     log::init(flags.json, flags.json_log, log_use_color(), log::level_from_env());
     // 任何 panic 也按同样格式输出（JSON / 文本都支持）。
     log::install_panic_hook();

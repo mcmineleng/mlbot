@@ -458,6 +458,29 @@ pub struct Config {
     pub base_dir: PathBuf,
 }
 
+impl Default for Config {
+    /// install 子命令用：配置缺失/有误时只取到可用的 plugins_dir。
+    fn default() -> Self {
+        let base_dir = std::env::var_os("MLBOT_BASE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let plugins_dir = base_dir.join("plugins");
+        Config {
+            http: Vec::new(),
+            adapter: Vec::new(),
+            event: Vec::new(),
+            plugins_dir,
+            exit_signal: "SIGTERM".into(),
+            exit_timeout_secs: 5,
+            command_prefix: "/".into(),
+            plugin_shell: if cfg!(windows) { "cmd".into() } else { "sh".into() },
+            mlbot_socket: String::new(),
+            plugin_sock_dir: base_dir.join("plugins").join("run"),
+            base_dir,
+        }
+    }
+}
+
 /// 把 toml 解析错误翻译成对用户（中文用户）友好的提示：
 /// 定位到出错行/列，附上原文片段，并把 toml 的类型/语法原因翻成中文一句话。
 /// 只说「这里应该是什么」，不教怎么改（修法见 README）。

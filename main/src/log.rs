@@ -181,6 +181,11 @@ pub enum Ev {
     PluginHttpReady { id: String, sock: String, ws: bool },
     PluginHttpNotReady { id: String },
     WsProxyFailed { path: String, reason: String },
+    // ---- install ----
+    PluginInstallExtracted { zip: String, tmp: String },
+    PluginInstallScript { id: String, script: String },
+    PluginInstallDone { id: String, dir: String },
+    PluginInstallFailed { reason: String },
     Panic { reason: String },
     Fatal { reason: String },
 }
@@ -196,7 +201,8 @@ impl Ev {
             | UniversalClose { .. } | HttpClose { .. }
             | PluginStarted { .. }
             | PluginRestartDone { .. } | PluginRegistered { .. } | PluginUnregistered { .. }
-            | ReadConnEnd { .. } | WsUpgrade { .. } | HttpListen { .. } => Level::Info,
+            | ReadConnEnd { .. } | WsUpgrade { .. } | HttpListen { .. }
+            | PluginInstallExtracted { .. } | PluginInstallScript { .. } | PluginInstallDone { .. } => Level::Info,
             NonJsonFrame { .. } | ActionRespNoEcho { .. } | MetaEvent { .. }
             | NonMsgEvent { .. } | UnrecognizedFrame { .. } | PluginConnEnd { .. } => Level::Debug,
             Fatal { .. } => Level::Error,
@@ -221,7 +227,9 @@ impl Ev {
             | UnrecognizedFrame { .. } => "adapter",
             PluginStartFailed { .. } | PluginStarted { .. } | PluginStartNoPid
             | PluginRestartDone { .. } | PluginRestartNoPid { .. }
-            | PluginRestartCmdFailed { .. } => "plugin",
+            | PluginRestartCmdFailed { .. }
+            | PluginInstallExtracted { .. } | PluginInstallScript { .. } | PluginInstallDone { .. }
+            | PluginInstallFailed { .. } => "plugin",
             PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "bus",
             BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "codec",
             EnvUnset { .. } | PluginsFileMissing { .. } => "config",
@@ -249,7 +257,9 @@ impl Ev {
             | UnrecognizedFrame { .. } => "适配器",
             PluginStartFailed { .. } | PluginStarted { .. } | PluginStartNoPid
             | PluginRestartDone { .. } | PluginRestartNoPid { .. }
-            | PluginRestartCmdFailed { .. } => "插件",
+            | PluginRestartCmdFailed { .. }
+            | PluginInstallExtracted { .. } | PluginInstallScript { .. } | PluginInstallDone { .. }
+            | PluginInstallFailed { .. } => "插件",
             PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "总线",
             BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "编解码",
             EnvUnset { .. } | PluginsFileMissing { .. } => "配置",
@@ -310,6 +320,10 @@ impl Ev {
     PluginHttpReady { id, sock, ws } => format!("插件 HTTP 已就绪: {id} sock={sock} ws={ws}"),
     PluginHttpNotReady { id } => format!("插件 {id} 尚未上报 http_ready，请求暂不转发"),
     WsProxyFailed { path, reason } => format!("WS 反代连接失败 {path}: {reason}"),
+            PluginInstallExtracted { zip, tmp } => format!("插件包已解压: {zip} -> {tmp}"),
+            PluginInstallScript { id, script } => format!("插件 {id} 执行安装脚本: {script}"),
+            PluginInstallDone { id, dir } => format!("插件已安装: {id} (dir={dir})"),
+            PluginInstallFailed { reason } => format!("插件安装失败: {reason}"),
             NoAdapterDrop { action } => format!("无可用适配器，action {action} 被丢弃"),
             BadFrame { reason, line } => format!("非法帧忽略: {reason} line={line}"),
             ReadConnEnd { reason } => format!("读连接结束: {reason}"),
@@ -386,6 +400,10 @@ impl Ev {
             PluginHttpReady { id, sock, ws } => put! { id = id.clone(), sock = sock.clone(), ws = *ws },
             PluginHttpNotReady { id } => put! { id = id.clone() },
             WsProxyFailed { path, reason } => put! { path = path.clone(), reason = reason.clone() },
+        PluginInstallExtracted { zip, tmp } => put! { zip = zip.clone(), tmp = tmp.clone() },
+        PluginInstallScript { id, script } => put! { id = id.clone(), script = script.clone() },
+        PluginInstallDone { id, dir } => put! { id = id.clone(), dir = dir.clone() },
+        PluginInstallFailed { reason } => put! { reason = reason.clone() },
         }
         m
     }
