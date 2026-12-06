@@ -2,6 +2,7 @@
 //! 则通过万能 socket 把请求以 NDJSON 转发给插件，用唯一 id 关联回包。
 //! 复用同一 http.uri 配置，WS 升级也走这里（见 ws.rs）。
 
+use crate::log;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, StatusCode};

@@ -1,5 +1,6 @@
 //! 万能 socket 帧编解码：NDJSON（每行一个 JSON Envelope）。
 
+use crate::log;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::proto::Envelope;

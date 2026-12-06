@@ -2,6 +2,7 @@
 //! 管理 start/stop/restart/reload 生命周期（命令优先，缺省走信号）。
 //! 信号相关逻辑仅 Unix；Windows 用 Child::kill 强杀。
 
+use crate::log;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;

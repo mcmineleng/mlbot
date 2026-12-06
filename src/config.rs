@@ -2,6 +2,7 @@
 //! 关键点：所有 *.uri 支持「单值字符串」或「字符串数组」两种形态；
 //! 数组时绑定多个位置，MLBOT_SOCKET 取第一个。
 
+use crate::log;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;

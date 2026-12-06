@@ -1,6 +1,7 @@
 //! 万能 socket 服务：父为服务端、子（插件）为客户端，NDJSON 帧。
 //! 负责：插件注册、HTTP/WS 回包关联、action 响应回收、事件广播入口。
 
+use crate::log;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;

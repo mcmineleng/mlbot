@@ -6,7 +6,7 @@ mod codec;
 mod config;
 mod dispatch;
 mod http;
-mod log;
+pub(crate) mod log;
 mod net;
 mod ob11;
 mod plugin;
@@ -73,7 +73,7 @@ fn main() {
 }
 
 #[tokio::main]
-async fn run(flags: Flags) -> anyhow::Result<()> {
+async fn run(_flags: Flags) -> anyhow::Result<()> {
 
     let cfg = Arc::new(config::Config::load()?);
     // 传给插件的 MLBOT_SOCKET 环境变量

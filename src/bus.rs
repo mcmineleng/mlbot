@@ -1,6 +1,7 @@
 //! 总线：维护已注册插件客户端、路由表与请求关联（按 id 回包）。
 //! 父为服务端、子为客户端，故用 pending map 以 uuid 关联请求/响应。
 
+use crate::log;
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -16,6 +16,7 @@
 //! 无 OB12 的 meta::connect 握手帧；lifecycle meta_event 只记日志不回包。
 //! 动作：send_msg（message_type + user_id/group_id + message），echo 用于回收响应。
 
+use crate::log;
 use std::sync::Arc;
 
 use anyhow::bail;

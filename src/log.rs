@@ -335,7 +335,7 @@ fn iso_now() -> String {
     let secs = d.as_secs() as i64;
     let micros = d.subsec_micros();
     let days = secs.div_euclid(86400);
-    let mut z = days + 719_468;
+    let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_097 } / 146_097;
     let doe = (z - era * 146_097) as u32;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) as u32;
@@ -374,7 +374,7 @@ fn print_json(entry: &LogEntry) {
 pub fn emit(ev: Ev) {
     let mode = MODE.load(Ordering::Relaxed);
     let lvl = ev.level();
-    if lvl < MAX_LEVEL.load(Ordering::Relaxed) {
+    if (lvl as u8) < MAX_LEVEL.load(Ordering::Relaxed) {
         return;
     }
     if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
@@ -400,7 +400,7 @@ pub fn emit_plugin(mut entry: LogEntry) {
         return;
     }
     let mode = MODE.load(Ordering::Relaxed);
-    if entry.level < MAX_LEVEL.load(Ordering::Relaxed) {
+    if (entry.level as u8) < MAX_LEVEL.load(Ordering::Relaxed) {
         return;
     }
     if entry.time.is_empty() {
@@ -413,4 +413,24 @@ pub fn emit_plugin(mut entry: LogEntry) {
     if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
         print_json(&entry);
     }
+}
+
+/// 安装 panic hook：任何 panic（含 TCP/UDS 绑定、各种奇怪原因）都按与框架日志相同的
+/// 格式输出——JSON 模式走 stdout 的 JSON，文本模式走 stderr 文本，target 固定 "panic"。
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let reason = match info.payload().downcast_ref::<&str>() {
+            Some(s) => (*s).to_string(),
+            None => match info.payload().downcast_ref::<String>() {
+                Some(s) => s.clone(),
+                None => "panic（非字符串 payload）".to_string(),
+            },
+        };
+        let reason = match info.location() {
+            Some(loc) => format!("{reason} ({}:{})", loc.file(), loc.line()),
+            None => reason,
+        };
+        // hook 内绝不能再 panic；emit 内部只做格式化与 println/eprintln，安全。
+        emit(Ev::Panic { reason });
+    }));
 }
