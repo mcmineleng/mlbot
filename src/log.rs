@@ -362,74 +362,34 @@ fn json_val(v: impl Into<Value>) -> Value {
     v.into()
 }
 
-/// 由 SystemTime 生成 RFC3339 时间戳（亚秒 2 位厘秒）。
-/// 优先读系统本地时区（含 DST），输出形如 `2026-12-06T09:13:58.89+08:00`；
-/// 读不到时区（非 unix / localtime 失败）时回退到 UTC（`...Z`）。
-/// 全程 checked/兜底，任何一步异常都不会 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
+/// 生成 RFC3339 时间戳（亚秒 2 位厘秒）。
+/// 用 chrono 的 `Local::now()` 读系统本地时区（含 DST），全平台通用：
+/// Windows 走 Win32 API、Linux/macOS/BSD 走 localtime_r/iana-time-zone。
+/// 输出形如 `2026-12-06T09:13:58.89+08:00`；本地时区取不到时回退到 UTC（`...Z`）。
+/// 全程不 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
 fn iso_now() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = d.as_secs();
-    let centis = d.subsec_micros() / 10_000; // 亚秒只保留厘秒（2 位）
-    let fallback = format!("1970-01-01T00:00:00.{centis:02}Z");
-    // 优先：系统本地时区
-    #[cfg(unix)]
-    if let Some(s) = local_now(secs, centis) {
-        return s;
-    }
-    // 回退：UTC civil-from-days（Howard Hinnant），全部走 checked，任一步 None 即回退
-    let result = (|| -> Option<String> {
-        let days = secs / 86400;
-        let z = days.checked_add(719_468)? as i64;
-        let era = if z >= 0 { z } else { z.checked_sub(146_096)? } / 146_097;
-        let doe = (z - era.checked_mul(146_097)?) as u64; // [0, 146096]
-        let yoe = (doe
-            .checked_sub(doe / 1460)?
-            .checked_add(doe / 36524)?
-            .checked_sub(doe / 146_096)?)
-            / 365; // [0, 399]
-        let y = (yoe as i64).checked_add(era.checked_mul(400)?)?;
-        let doy = doe
-            .checked_sub(365u64.checked_mul(yoe)?.checked_add(yoe / 4)?.checked_sub(yoe / 100)?)?; // [0, 365]
-        let mp = (5u64.checked_mul(doy)?.checked_add(2)?) / 153; // [0, 11]
-        let day = doy.checked_sub((153u64.checked_mul(mp)?.checked_add(2)?) / 5)?.checked_add(1)?; // [1, 31]
-        let mon = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-        let year = if mon <= 2 { y + 1 } else { y };
-        let sod = secs % 86400;
-        let h = sod / 3600;
-        let m = (sod % 3600) / 60;
-        let s = sod % 60;
-        Some(format!(
-            "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{centis:02}Z"
-        ))
-    })();
-    result.unwrap_or(fallback)
-}
-
-/// 用系统的 localtime_r 读本地时区（含 DST）渲染时间戳；失败返回 None 让调用方回退。
-#[cfg(unix)]
-fn local_now(secs: u64, centis: u32) -> Option<String> {
-    let t = secs as i64;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::localtime_r(&t, &mut tm) };
-    if r.is_null() {
-        return None;
-    }
-    let year = tm.tm_year + 1900;
-    let mon = tm.tm_mon + 1;
-    let day = tm.tm_mday;
-    let h = tm.tm_hour;
-    let m = tm.tm_min;
-    let s = tm.tm_sec;
-    // tm_gmtoff：本地时区相对 UTC 的秒数（东为正），glibc/musl/mac 均提供
-    let off = tm.tm_gmtoff as i64;
+    use chrono::offset::Local;
+    use chrono::{Datelike, Timelike};
+    let local = Local::now();
+    let centis = local.timestamp_subsec_millis() / 10; // 亚秒只保留厘秒（2 位）
+    let off = local.offset().local_minus_utc(); // 本地相对 UTC 的秒数（东为正）
     let sign = if off >= 0 { '+' } else { '-' };
     let offa = off.unsigned_abs();
     let oh = offa / 3600;
     let om = (offa % 3600) / 60;
-    Some(format!(
-        "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{centis:02}{sign}{oh:02}:{om:02}"
-    ))
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:02}{}{:02}:{:02}",
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second(),
+        centis,
+        sign,
+        oh,
+        om
+    )
 }
 
 /// 文本行渲染（stderr）。

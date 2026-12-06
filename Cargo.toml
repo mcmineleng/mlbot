@@ -29,6 +29,7 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 anyhow = "1"
 thiserror = "1"
+chrono = { version = "0.4", default-features = true }
 base64 = "0.22"
 async-trait = "0.1"
 dashmap = "6"
