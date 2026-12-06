@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 
+use futures_util::StreamExt as _;
 use http_body_util::BodyStream;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -179,7 +180,9 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                     if let Some(hm) = b.headers_mut() {
                         *hm = parts.headers;
                     }
-                    return b.body(Body::from_stream(BodyStream::new(body))).unwrap();
+                    let stream = BodyStream::new(body)
+                        .map(|r| r.map(|f| f.into_body().unwrap_or_default()));
+                    return b.body(Body::from_stream(stream)).unwrap();
                 }
                 Err(e) => log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() }),
             }

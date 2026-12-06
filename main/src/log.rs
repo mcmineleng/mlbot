@@ -383,6 +383,9 @@ impl Ev {
             WsUpgrade { path, owner } => put! { path = path.clone(), owner = owner.clone() },
             HttpConnError { local, reason } => put! { local = local.clone(), reason = reason.clone() },
             Panic { reason } | Fatal { reason } => put! { reason = reason.clone() },
+            PluginHttpReady { id, sock, ws } => put! { id = id.clone(), sock = sock.clone(), ws = *ws },
+            PluginHttpNotReady { id } => put! { id = id.clone() },
+            WsProxyFailed { path, reason } => put! { path = path.clone(), reason = reason.clone() },
         }
         m
     }

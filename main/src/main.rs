@@ -124,8 +124,9 @@ impl ListenerSet {
             let se = se.clone();
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
+            let plugin_sock_dir = cfg.plugin_sock_dir.clone();
             let task = tokio::spawn(async move {
-                if let Err(e) = server::serve(&se, bus, rx, conns, PluginSockAlloc::new(cfg.plugin_sock_dir.clone())).await {
+                if let Err(e) = server::serve(&se, bus, rx, conns, PluginSockAlloc::new(plugin_sock_dir)).await {
                     log::emit(log::Ev::UniversalListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });
@@ -152,8 +153,9 @@ impl ListenerSet {
             let se = se.clone();
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
+            let plugin_sock_dir = cfg.plugin_sock_dir.clone();
             let task = tokio::spawn(async move {
-                if let Err(e) = http::serve(&se, bus, rx, conns, PluginSockAlloc::new(cfg.plugin_sock_dir.clone())).await {
+                if let Err(e) = http::serve(&se, bus, rx, conns, PluginSockAlloc::new(plugin_sock_dir)).await {
                     log::emit(log::Ev::HttpListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });

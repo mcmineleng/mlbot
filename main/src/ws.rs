@@ -41,7 +41,6 @@ pub async fn proxy_uds(sock: String, _path: String, _peer: String, client: WebSo
                         reason: f.reason.clone().into(),
                     }
                 }))),
-                _ => None,
             };
             let Some(m) = m else { continue };
             if up_sink.send(m).await.is_err() {
