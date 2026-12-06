@@ -362,16 +362,22 @@ fn json_val(v: impl Into<Value>) -> Value {
     v.into()
 }
 
-/// 由 SystemTime 生成 UTC RFC3339 时间戳（微秒精度）。
-/// 全程用 i64 + checked 运算：任何一步异常（溢出/非法时间）都回退到兜底时间戳，
-/// 保证日志/JSON 输出路径本身永远不会 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
+/// 由 SystemTime 生成 RFC3339 时间戳（亚秒 2 位厘秒）。
+/// 优先读系统本地时区（含 DST），输出形如 `2026-12-06T09:13:58.89+08:00`；
+/// 读不到时区（非 unix / localtime 失败）时回退到 UTC（`...Z`）。
+/// 全程 checked/兜底，任何一步异常都不会 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
 fn iso_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs();
     let centis = d.subsec_micros() / 10_000; // 亚秒只保留厘秒（2 位）
     let fallback = format!("1970-01-01T00:00:00.{centis:02}Z");
-    // civil-from-days（Howard Hinnant），全部走 checked，任一步 None 即回退
+    // 优先：系统本地时区
+    #[cfg(unix)]
+    if let Some(s) = local_now(secs, centis) {
+        return s;
+    }
+    // 回退：UTC civil-from-days（Howard Hinnant），全部走 checked，任一步 None 即回退
     let result = (|| -> Option<String> {
         let days = secs / 86400;
         let z = days.checked_add(719_468)? as i64;
@@ -398,6 +404,32 @@ fn iso_now() -> String {
         ))
     })();
     result.unwrap_or(fallback)
+}
+
+/// 用系统的 localtime_r 读本地时区（含 DST）渲染时间戳；失败返回 None 让调用方回退。
+#[cfg(unix)]
+fn local_now(secs: u64, centis: u32) -> Option<String> {
+    let t = secs as i64;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::localtime_r(&t, &mut tm) };
+    if r.is_null() {
+        return None;
+    }
+    let year = tm.tm_year + 1900;
+    let mon = tm.tm_mon + 1;
+    let day = tm.tm_mday;
+    let h = tm.tm_hour;
+    let m = tm.tm_min;
+    let s = tm.tm_sec;
+    // tm_gmtoff：本地时区相对 UTC 的秒数（东为正），glibc/musl/mac 均提供
+    let off = tm.tm_gmtoff as i64;
+    let sign = if off >= 0 { '+' } else { '-' };
+    let offa = off.unsigned_abs();
+    let oh = offa / 3600;
+    let om = (offa % 3600) / 60;
+    Some(format!(
+        "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{centis:02}{sign}{oh:02}:{om:02}"
+    ))
 }
 
 /// 文本行渲染（stderr）。
