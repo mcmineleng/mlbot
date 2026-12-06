@@ -544,6 +544,29 @@ impl Config {
             event
         };
 
+        // connect.http.uri 未配置时不报错，回退到默认（与 event 对称，仅 scheme/名字不同）：
+        //   Unix    -> http://unix:/run/mlbot-http.sock
+        //   Windows -> http://unix:%LOCALAPPDATA%/Temp/mlbot/mlbot-http.sock
+        let http = if http.is_empty() {
+            let default_uri = if cfg!(windows) {
+                let base = std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        std::env::var_os("TEMP")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from("."))
+                    });
+                let sock = base.join("Temp").join("mlbot").join("mlbot-http.sock");
+                let sock_str = sock.to_string_lossy().replace('\\', "/");
+                format!("http://unix:{sock_str}")
+            } else {
+                "http://unix:/run/mlbot-http.sock".to_string()
+            };
+            vec![parse_uri(&default_uri, &dir)?]
+        } else {
+            http
+        };
+
         let plugins_dir_raw = rc.plugins.as_ref().and_then(|p| p.dir.clone())
             .unwrap_or_else(|| "plugins".to_string());
         let plugins_dir = resolve_path(&dir, &plugins_dir_raw);
