@@ -8,7 +8,7 @@
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpStream, UnixStream};
-use base64::Engine;
+use tower::ServiceExt;
 
 const PLUGIN_ID: &str = "webui";
 const BODY: &str = "<h1>Hello MLBot!</h1>";

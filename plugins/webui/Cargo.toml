@@ -14,3 +14,4 @@ base64 = "0.22"
 axum = { version = "0.7", features = ["ws"] }
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1"] }
+tower = "0.5"
