@@ -40,8 +40,13 @@ fn msg_type_register() -> String {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Routes {
+    /// 精确匹配的 HTTP 路径：仅命中该路径本身，不接管子路径。
     #[serde(default)]
     pub http: Vec<String>,
+    /// 前缀匹配的 HTTP 路径：命中该路径及其所有子路径（如声明 /api 则 /api、/api/x、/api/x/y 均归属本插件）。
+    /// 与 http 冲突时，精确匹配优先；多个前缀都能命中时，取最长前缀。
+    #[serde(default)]
+    pub http_prefix: Vec<String>,
     #[serde(default)]
     pub ws: Vec<String>,
     #[serde(default)]
