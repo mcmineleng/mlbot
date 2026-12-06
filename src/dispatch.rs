@@ -61,8 +61,10 @@ pub async fn dispatch(bus: &Bus, prefix: &str, ev: &EventDeliver) {
     match cmd.as_str() {
         "id" => {
             let u = uid.clone().unwrap_or_else(|| "<unknown>".into());
-            let g = gid.clone().unwrap_or_else(|| "<private>".into());
-            let text = format!("UID={}  GID={}", u, g);
+            let text = match gid {
+                Some(g) => format!("UID={u}  GID={g}"),
+                None => format!("UID={u}"),
+            };
             send_text(bus, &reply_target, &text).await;
         }
         "help" => {
