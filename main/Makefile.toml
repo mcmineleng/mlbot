@@ -1,6 +1,7 @@
 # mlbot 主程序构建
 # 由根 Makefile 调用：cargo make --env MLBOT_PROFILE=<profile> build
 # 产物放进本目录 outputs/main/mlbot-<arch>/（根 Makefile 会原样搬到根 outputs/）
+# 脚本用 @shell（解释执行，不编译、不拉依赖）。
 
 [env]
 MLBOT_PROFILE = "release"
@@ -8,54 +9,21 @@ MLBOT_PROFILE = "release"
 [tasks.build]
 description = "构建主程序并放入 outputs/main/mlbot-<arch>/"
 clear = true
-script_runner = "@rust"
+script_runner = "@shell"
 script = '''
-//! ```cargo
-//! [dependencies]
-//! ```
-use std::process::Command;
-use std::path::Path;
-use std::fs;
-
-fn arch() -> String {
-    if let Ok(out) = Command::new("rustc").arg("-vV").output() {
-        let s = String::from_utf8_lossy(&out.stdout);
-        for line in s.lines() {
-            if let Some(v) = line.trim().strip_prefix("host:") {
-                return v.trim().to_string();
-            }
-        }
-    }
-    "unknown".to_string()
-}
-
-fn main() {
-    let prof = std::env::var("MLBOT_PROFILE").unwrap_or_else(|_| "release".into());
-    let arch = arch();
-    let profile_dir = if prof == "debug" { "debug" } else { "release" };
-    println!("[mlbot] main build profile={prof} arch={arch}");
-
-    let mut c = Command::new("cargo");
-    c.arg("build");
-    if profile_dir == "release" { c.arg("--release"); }
-    let st = c.status().expect("cargo build failed to spawn");
-    if !st.success() { std::process::exit(st.code().unwrap_or(1)); }
-
-    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
-    let out_dir = format!("outputs/main/mlbot-{arch}");
-    let _ = fs::remove_dir_all(&out_dir);
-    fs::create_dir_all(&out_dir).ok();
-
-    // 目标目录：main/target/<profile>/
-    let target = format!("target/{profile_dir}");
-    for bin in ["mlbot", "mlbotctl"] {
-        let src = format!("{target}/{bin}{exe_suffix}");
-        if Path::new(&src).exists() {
-            fs::copy(&src, format!("{out_dir}/{bin}{exe_suffix}")).ok();
-        } else {
-            eprintln!("[mlbot] 警告：未找到产物 {src}");
-        }
-    }
-    println!("[mlbot] main 产物已放入 {out_dir}/");
-}
+prof="${MLBOT_PROFILE:-release}"
+arch=$(rustc -vV | sed -n 's/^host: //p')
+[ -z "$arch" ] && arch=unknown
+echo "[mlbot] main build profile=$prof arch=$arch"
+if [ "$prof" = "release" ]; then
+  cargo build --release || exit 1
+else
+  cargo build || exit 1
+fi
+ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
+out="outputs/main/mlbot-$arch"
+rm -rf "$out"; mkdir -p "$out"
+cp "target/$prof/mlbot$ext"      "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/mlbot$ext"
+cp "target/$prof/mlbotctl$ext"   "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/mlbotctl$ext"
+echo "[mlbot] main 产物已放入 $out/"
 '''

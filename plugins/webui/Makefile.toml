@@ -1,6 +1,7 @@
 # webui 插件构建
 # 由根 Makefile 调用：cargo make --env MLBOT_PROFILE=<profile> build
 # 产物放进本目录 outputs/webui-<arch>/（根 Makefile 会原样搬到根 outputs/plugins/webui/）
+# 脚本用 @shell（解释执行，不编译、不拉依赖）。bin 名按本插件硬编码为 webui。
 
 [env]
 MLBOT_PROFILE = "release"
@@ -8,71 +9,21 @@ MLBOT_PROFILE = "release"
 [tasks.build]
 description = "构建 webui 并放入 outputs/webui-<arch>/"
 clear = true
-script_runner = "@rust"
+script_runner = "@shell"
 script = '''
-//! ```cargo
-//! [dependencies]
-//! ```
-use std::process::Command;
-use std::path::Path;
-use std::fs;
-
-fn arch() -> String {
-    if let Ok(out) = Command::new("rustc").arg("-vV").output() {
-        let s = String::from_utf8_lossy(&out.stdout);
-        for line in s.lines() {
-            if let Some(v) = line.trim().strip_prefix("host:") {
-                return v.trim().to_string();
-            }
-        }
-    }
-    "unknown".to_string()
-}
-
-// 读取本目录 Cargo.toml 的 [[bin]] name（webui 插件硬编码为 webui）
-fn bin_name() -> String {
-    if let Ok(toml) = fs::read_to_string("Cargo.toml") {
-        let mut in_bin = false;
-        for line in toml.lines() {
-            let t = line.trim();
-            if t == "[[bin]]" { in_bin = true; continue; }
-            if t.starts_with('[') { in_bin = false; }
-            if in_bin {
-                if let Some(v) = t.strip_prefix("name") {
-                    if let Some(q) = v.split('"').nth(1) {
-                        return q.to_string();
-                    }
-                }
-            }
-        }
-    }
-    "webui".to_string()
-}
-
-fn main() {
-    let prof = std::env::var("MLBOT_PROFILE").unwrap_or_else(|_| "release".into());
-    let arch = arch();
-    let profile_dir = if prof == "debug" { "debug" } else { "release" };
-    let bin = bin_name();
-    println!("[mlbot] plugin webui build profile={prof} arch={arch} bin={bin}");
-
-    let mut c = Command::new("cargo");
-    c.arg("build");
-    if profile_dir == "release" { c.arg("--release"); }
-    let st = c.status().expect("cargo build failed to spawn");
-    if !st.success() { std::process::exit(st.code().unwrap_or(1)); }
-
-    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
-    let out_dir = format!("outputs/{bin}-{arch}");
-    let _ = fs::remove_dir_all(&out_dir);
-    fs::create_dir_all(&out_dir).ok();
-
-    let src = format!("target/{profile_dir}/{bin}{exe_suffix}");
-    if Path::new(&src).exists() {
-        fs::copy(&src, format!("{out_dir}/{bin}{exe_suffix}")).ok();
-        println!("[mlbot] webui 产物已放入 {out_dir}/");
-    } else {
-        eprintln!("[mlbot] 警告：未找到产物 {src}");
-    }
-}
+prof="${MLBOT_PROFILE:-release}"
+arch=$(rustc -vV | sed -n 's/^host: //p')
+[ -z "$arch" ] && arch=unknown
+bin=webui
+echo "[mlbot] plugin webui build profile=$prof arch=$arch bin=$bin"
+if [ "$prof" = "release" ]; then
+  cargo build --release || exit 1
+else
+  cargo build || exit 1
+fi
+ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
+out="outputs/${bin}-${arch}"
+rm -rf "$out"; mkdir -p "$out"
+cp "target/$prof/$bin$ext" "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/$bin$ext"
+echo "[mlbot] webui 产物已放入 $out/"
 '''
