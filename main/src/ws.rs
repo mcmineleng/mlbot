@@ -38,7 +38,7 @@ pub async fn proxy_uds(sock: String, _path: String, _peer: String, client: WebSo
                 Message::Close(c) => Some(tokio_tungstenite::tungstenite::Message::Close(c.map(|f| {
                     tokio_tungstenite::tungstenite::protocol::CloseFrame {
                         code: f.code.into(),
-                        reason: f.reason.as_str().into(),
+                        reason: f.reason.clone().into(),
                     }
                 }))),
                 _ => None,
@@ -62,7 +62,7 @@ pub async fn proxy_uds(sock: String, _path: String, _peer: String, client: WebSo
                     let _ = client_sink
                         .send(Message::Close(c.map(|f| CloseFrame {
                             code: f.code.into(),
-                            reason: f.reason.as_str().into(),
+                            reason: f.reason.clone().into(),
                         })))
                         .await;
                     break;

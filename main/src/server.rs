@@ -98,13 +98,14 @@ async fn handle_conn(
             match env {
                 Envelope::Register(reg_msg) => {
                     let id = reg_msg.id.clone();
+                    let caps = reg_msg.capabilities.clone();
                     let ok = bus.register(reg_msg, out.clone());
                     let reply = match ok {
                         Ok(()) => {
                             *reg.lock().await = Some(id.clone());
                             // 声明 http/ws 能力 -> 分配独占 UDS 路径下发（框架不绑定）
-                            let wants_http = reg_msg.capabilities.iter().any(|c| c == crate::proto::CAP_HTTP)
-                                || reg_msg.capabilities.iter().any(|c| c == crate::proto::CAP_WS);
+                            let wants_http = caps.iter().any(|c| c == crate::proto::CAP_HTTP)
+                                || caps.iter().any(|c| c == crate::proto::CAP_WS);
                             let http_sock = if wants_http {
                                 match socks.allocate(&id).await {
                                     Ok(p) => Some(p),

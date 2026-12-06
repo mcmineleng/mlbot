@@ -6,10 +6,11 @@ use crate::log;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 
+use http_body_util::BodyStream;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoConn;
@@ -19,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 use tokio::net::UnixStream;
-use tower::ServiceExt as _;
 
 use crate::bus::Bus;
 use crate::net::HttpListener;
@@ -140,7 +140,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                 .unwrap_or("ws-client")
                 .to_string();
             log::emit(log::Ev::WsUpgrade { path: path.clone(), owner: owner.clone() });
-            return ws.on_upgrade(move |socket| ws::proxy_uds(sock, path, peer));
+            return ws.on_upgrade(move |socket| ws::proxy_uds(sock, path, peer, socket));
         }
     }
 
@@ -179,7 +179,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                     if let Some(hm) = b.headers_mut() {
                         *hm = parts.headers;
                     }
-                    return b.body(Body::from_stream(body)).unwrap();
+                    return b.body(Body::from_stream(BodyStream::new(body))).unwrap();
                 }
                 Err(e) => log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() }),
             }

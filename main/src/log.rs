@@ -178,6 +178,9 @@ pub enum Ev {
     PluginsFileMissing { path: String },
     WsUpgrade { path: String, owner: String },
     HttpConnError { local: String, reason: String },
+    PluginHttpReady { id: String, sock: String, ws: bool },
+    PluginHttpNotReady { id: String },
+    WsProxyFailed { path: String, reason: String },
     Panic { reason: String },
     Fatal { reason: String },
 }
@@ -223,6 +226,7 @@ impl Ev {
             BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "codec",
             EnvUnset { .. } | PluginsFileMissing { .. } => "config",
             PluginConnEnd { .. } => "socket",
+            PluginHttpReady { .. } | PluginHttpNotReady { .. } | WsProxyFailed { .. } => "http",
             Panic { .. } | Fatal { .. } => "panic",
         }
     }
@@ -249,6 +253,7 @@ impl Ev {
             PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "总线",
             BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "编解码",
             EnvUnset { .. } | PluginsFileMissing { .. } => "配置",
+            PluginHttpReady { .. } | PluginHttpNotReady { .. } | WsProxyFailed { .. } => "http",
             Panic { .. } | Fatal { .. } => "异常",
         }
     }

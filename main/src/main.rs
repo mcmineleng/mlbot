@@ -15,6 +15,8 @@ mod proto;
 mod server;
 mod ws;
 
+use pluginsock::PluginSockAlloc;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -123,7 +125,7 @@ impl ListenerSet {
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
             let task = tokio::spawn(async move {
-                if let Err(e) = server::serve(&se, bus, rx, conns, cfg.plugin_sock_dir.clone().into()).await {
+                if let Err(e) = server::serve(&se, bus, rx, conns, PluginSockAlloc::new(cfg.plugin_sock_dir.clone())).await {
                     log::emit(log::Ev::UniversalListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });
@@ -151,7 +153,7 @@ impl ListenerSet {
             let (tx, rx) = oneshot::channel();
             let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
             let task = tokio::spawn(async move {
-                if let Err(e) = http::serve(&se, bus, rx, conns, cfg.plugin_sock_dir.clone().into()).await {
+                if let Err(e) = http::serve(&se, bus, rx, conns, PluginSockAlloc::new(cfg.plugin_sock_dir.clone())).await {
                     log::emit(log::Ev::HttpListenFailed { uri: se.as_socket_str(), reason: e.to_string() });
                 }
             });
