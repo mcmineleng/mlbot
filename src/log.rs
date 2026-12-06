@@ -60,6 +60,11 @@ pub struct LogEntry {
     pub level: Level,
     pub source: String,
     pub target: String,
+    /// 插件自行给出的 target 可读文本。框架不知道插件 target 该怎么渲染成人类可读形式，
+    /// 所以由插件在发事件时一并带上；文本模式优先用它，缺省回退到 `target`。
+    /// 框架日志不带该字段（框架自己有 target_zh 渲染）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_text: Option<String>,
     /// 人类可读文本。框架日志 JSON 不输出（框架自行渲染）；插件日志必须带。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msg: Option<String>,
@@ -429,6 +434,7 @@ pub fn emit(ev: Ev) {
             level: lvl,
             source: FRAMEWORK_SOURCE.into(),
             target: ev.target().into(),
+            target_text: None,
             msg: None,
             data: ev.data(),
         };
@@ -451,7 +457,8 @@ pub fn emit_plugin(mut entry: LogEntry) {
     }
     if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
         let msg = entry.msg.clone().unwrap_or_default();
-        print_text(&entry.time, entry.level, &entry.target, &msg);
+        let target_disp = entry.target_text.as_deref().unwrap_or(&entry.target);
+        print_text(&entry.time, entry.level, target_disp, &msg);
     }
     if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
         print_json(&entry);
