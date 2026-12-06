@@ -223,7 +223,7 @@ impl Ev {
         use Ev::*;
         match self {
             Boot { .. } | ShutdownSignal => "启动",
-            UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "万能socket",
+            UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "框架通信Socket",
             HttpListenFailed { .. } | WsUpgrade { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
@@ -249,11 +249,11 @@ impl Ev {
         match self {
             Boot { mlbot_socket, plugins_dir } =>
                 format!("框架启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"),
-            UniversalListenFailed { uri, reason } => format!("万能 socket {uri} 监听失败: {reason}"),
+            UniversalListenFailed { uri, reason } => format!("框架通信 Socket {uri} 监听失败: {reason}"),
             HttpListenFailed { uri, reason } => format!("HTTP {uri} 监听失败: {reason}"),
             AdapterStartFailed { kind, uri, reason } => format!("适配器 {kind} {uri} 失败: {reason}"),
             ShutdownSignal => "收到退出信号，优雅关闭插件…".into(),
-            UniversalListen { uri } => format!("万能 socket 监听: {uri}"),
+            UniversalListen { uri } => format!("框架通信 Socket 监听: {uri}"),
             PluginConnEnd { reason } => format!("插件连接结束: {reason}"),
             ReverseListen { uri } => format!("OneBot v11 反向 WS 监听 {uri}"),
             ReverseListenFd { fd, uri } => format!("OneBot v11 反向 WS 监听 fd:{fd} ({uri})"),
