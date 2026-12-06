@@ -60,10 +60,20 @@ fn log_use_color() -> bool {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() {
     let flags = Flags::parse();
     log::init(flags.json, flags.json_log, log_use_color(), log::level_from_env());
+    // 任何 panic 也按同样格式输出（JSON / 文本都支持）。
+    log::install_panic_hook();
+    if let Err(e) = run(flags) {
+        // 启动/运行期任何错误（含 TCP/UDS 绑定失败、配置错误等）都走日志通道，而不是裸打 stderr。
+        log::emit(log::Ev::Fatal { reason: e.to_string() });
+        std::process::exit(1);
+    }
+}
+
+#[tokio::main]
+async fn run(flags: Flags) -> anyhow::Result<()> {
 
     let cfg = Arc::new(config::Config::load()?);
     // 传给插件的 MLBOT_SOCKET 环境变量
