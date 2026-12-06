@@ -329,27 +329,41 @@ fn json_val(v: impl Into<Value>) -> Value {
 }
 
 /// 由 SystemTime 生成 UTC RFC3339 时间戳（微秒精度）。
+/// 全程用 i64 + checked 运算：任何一步异常（溢出/非法时间）都回退到兜底时间戳，
+/// 保证日志/JSON 输出路径本身永远不会 panic（否则 panic hook 里再打日志会二次 panic 直接 abort）。
 fn iso_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = d.as_secs() as i64;
+    let secs = d.as_secs();
     let micros = d.subsec_micros();
-    let days = secs.div_euclid(86400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_097 } / 146_097;
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) as u32;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let mon = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if mon <= 2 { y + 1 } else { y };
-    let sod = secs.rem_euclid(86400);
-    let h = sod / 3600;
-    let m = (sod % 3600) / 60;
-    let s = sod % 60;
-    format!("{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{micros:06}Z")
+    let fallback = format!("1970-01-01T00:00:00.{micros:06}Z");
+    // civil-from-days（Howard Hinnant），全部走 checked，任一步 None 即回退
+    let result = (|| -> Option<String> {
+        let days = secs / 86400;
+        let z = days.checked_add(719_468)? as i64;
+        let era = if z >= 0 { z } else { z.checked_sub(146_096)? } / 146_097;
+        let doe = (z - era.checked_mul(146_097)?) as u64; // [0, 146096]
+        let yoe = (doe
+            .checked_sub(doe / 1460)?
+            .checked_add(doe / 36524)?
+            .checked_sub(doe / 146_096)?)
+            / 365; // [0, 399]
+        let y = (yoe as i64).checked_add(era.checked_mul(400)?)?;
+        let doy = doe
+            .checked_sub(365u64.checked_mul(yoe)?.checked_add(yoe / 4)?.checked_sub(yoe / 100)?)?; // [0, 365]
+        let mp = (5u64.checked_mul(doy)?.checked_add(2)?) / 153; // [0, 11]
+        let day = doy.checked_sub((153u64.checked_mul(mp)?.checked_add(2)?) / 5)?.checked_add(1)?; // [1, 31]
+        let mon = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+        let year = if mon <= 2 { y + 1 } else { y };
+        let sod = secs % 86400;
+        let h = sod / 3600;
+        let m = (sod % 3600) / 60;
+        let s = sod % 60;
+        Some(format!(
+            "{year:04}-{mon:02}-{day:02}T{h:02}:{m:02}:{s:02}.{micros:06}Z"
+        ))
+    })();
+    result.unwrap_or(fallback)
 }
 
 /// 文本行渲染（stderr）。
