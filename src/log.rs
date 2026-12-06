@@ -212,12 +212,38 @@ impl Ev {
         }
     }
 
+    /// 文本模式的中文 target（JSON 仍用 ASCII 的 `target()`）。
+    /// 框架自身事件显示中文；插件日志的 target 由插件自己给，框架不翻译。
+    pub fn target_zh(&self) -> &'static str {
+        use Ev::*;
+        match self {
+            Boot { .. } | ShutdownSignal => "启动",
+            UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "万能socket",
+            HttpListenFailed { .. } | WsUpgrade { .. } => "http",
+            AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
+            | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
+            | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
+            | AdapterHandshakeOk { .. } | AdapterHandshakeOkUds | AdapterConnEnd { .. }
+            | AdapterHandshakeFailed { .. } | ForwardConnEnd { .. } | ReconnectLater { .. }
+            | AdapterClosed { .. } | WsReadError { .. } | NonJsonFrame { .. }
+            | ActionRespNoEcho { .. } | MetaEvent { .. } | NonMsgEvent { .. }
+            | UnrecognizedFrame { .. } => "适配器",
+            PluginStartFailed { .. } | PluginStarted { .. } | PluginStartNoPid
+            | PluginRestartDone { .. } | PluginRestartNoPid { .. }
+            | PluginRestartCmdFailed { .. } => "插件",
+            PluginRegistered { .. } | PluginUnregistered { .. } | NoAdapterDrop { .. } => "总线",
+            BadFrame { .. } | ReadConnEnd { .. } | SerializeFailed { .. } => "编解码",
+            EnvUnset { .. } | PluginsFileMissing { .. } => "配置",
+            Panic { .. } | Fatal { .. } => "异常",
+        }
+    }
+
     /// 人类可读文本（仅 Text 模式用；JSON 不输出 msg）。
     pub fn text(&self) -> String {
         use Ev::*;
         match self {
             Boot { mlbot_socket, plugins_dir } =>
-                format!("mlbot 启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"),
+                format!("框架启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"),
             UniversalListenFailed { uri, reason } => format!("万能 socket {uri} 监听失败: {reason}"),
             HttpListenFailed { uri, reason } => format!("HTTP {uri} 监听失败: {reason}"),
             AdapterStartFailed { kind, uri, reason } => format!("适配器 {kind} {uri} 失败: {reason}"),
@@ -395,7 +421,7 @@ pub fn emit(ev: Ev) {
         return;
     }
     if mode == Mode::Text as u8 || mode == Mode::Both as u8 {
-        print_text(&iso_now(), lvl, ev.target(), &ev.text());
+        print_text(&iso_now(), lvl, ev.target_zh(), &ev.text());
     }
     if mode == Mode::Json as u8 || mode == Mode::Both as u8 {
         let entry = LogEntry {
