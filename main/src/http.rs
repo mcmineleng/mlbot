@@ -181,7 +181,7 @@ async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response 
                         *hm = parts.headers;
                     }
                     let stream = BodyStream::new(body)
-                        .map(|r| r.map(|f| f.into_body().unwrap_or_default()));
+                        .map(|r| r.map(|f| f.into_data().unwrap_or_default()));
                     return b.body(Body::from_stream(stream)).unwrap();
                 }
                 Err(e) => log::emit(log::Ev::HttpConnError { local: rec.sock, reason: e.to_string() }),
