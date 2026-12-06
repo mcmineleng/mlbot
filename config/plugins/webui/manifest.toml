@@ -1,9 +1,0 @@
-[info]
-id = "webui"
-name = "假 WebUI 插件"
-author = "mcmineleng"
-desc = "声明 http 能力，精确接管路径 /，任何请求都回 <h1>Hello MLBot!</h1>"
-
-[run]
-command.start = "cargo run --release"
-# 没有 stop 时发 plugins.exit 配置的信号（默认 SIGTERM）
