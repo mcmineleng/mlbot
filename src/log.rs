@@ -170,6 +170,7 @@ pub enum Ev {
     EnvUnset { name: String },
     PluginsFileMissing { path: String },
     WsUpgrade { path: String, owner: String },
+    HttpConnError { local: String, reason: String },
     Panic { reason: String },
     Fatal { reason: String },
 }
@@ -197,7 +198,7 @@ impl Ev {
         match self {
             Boot { .. } | ShutdownSignal => "boot",
             UniversalListen { .. } | UniversalListenFailed { .. } => "socket",
-            HttpListenFailed { .. } | WsUpgrade { .. } => "http",
+            HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -224,7 +225,7 @@ impl Ev {
         match self {
             Boot { .. } | ShutdownSignal => "启动",
             UniversalListen { .. } | UniversalListenFailed { .. } | PluginConnEnd { .. } => "框架通信Socket",
-            HttpListenFailed { .. } | WsUpgrade { .. } => "http",
+            HttpListenFailed { .. } | WsUpgrade { .. } | HttpConnError { .. } => "http",
             AdapterStartFailed { .. } | ReverseListen { .. } | ReverseListenFd { .. }
             | ForwardConnect { .. } | ForwardConnectFd { .. } | AdapterConnected { .. }
             | AdapterConnectedUds { .. } | AdapterAuthFailed { .. } | AdapterAuthFailedUds { .. }
@@ -294,6 +295,7 @@ impl Ev {
             EnvUnset { name } => format!("环境变量 {name} 未设置，展开为空"),
             PluginsFileMissing { path } => format!("未找到 {path}，按空插件列表启动（无插件运行）"),
             WsUpgrade { path, owner } => format!("WS 升级转发 {path} -> {owner}"),
+            HttpConnError { local, reason } => format!("HTTP 连接异常 ({local}): {reason}"),
             Panic { reason } => format!("程序异常（panic）: {reason}"),
             Fatal { reason } => format!("运行失败: {reason}"),
         }
@@ -352,6 +354,7 @@ impl Ev {
             EnvUnset { name } => put! { name = name.clone() },
             PluginsFileMissing { path } => put! { path = path.clone() },
             WsUpgrade { path, owner } => put! { path = path.clone(), owner = owner.clone() },
+            HttpConnError { local, reason } => put! { local = local.clone(), reason = reason.clone() },
             Panic { reason } | Fatal { reason } => put! { reason = reason.clone() },
         }
         m

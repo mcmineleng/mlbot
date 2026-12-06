@@ -11,6 +11,11 @@ use axum::routing::any;
 use axum::Router;
 use base64::Engine as _;
 
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoConn;
+use tower::ServiceExt as _;
+
 use crate::bus::Bus;
 use crate::net::HttpListener;
 use crate::proto::{Envelope, HttpRequest};
@@ -23,6 +28,9 @@ pub(crate) struct AppState {
 }
 
 /// 启动所有 HTTP 监听（可能多个端点）。每个端点一个 axum 服务。
+/// 同时支持普通 HTTP 路由与 WS 升级（见 fallback_handler 的 is_ws_upgrade 分支）：
+/// TCP 走 axum::serve；UDS/FD 走 hyper-util 手动 accept + serve_connection_with_upgrades，
+/// 该 builder 自动处理 HTTP/1.1 升级，故 WS 路由在 UDS 上同样生效。
 pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Result<()> {
     let local = se.as_socket_str();
     let state = AppState { bus, local };
@@ -35,12 +43,30 @@ pub async fn serve(se: &crate::config::SchemeEndpoint, bus: Bus) -> anyhow::Resu
         HttpListener::Tcp(l) => {
             axum::serve(l, app).await?;
         }
-        HttpListener::Unix(_) => {
-            // axum::serve 仅支持 TcpListener；UDS/FD 上的 HTTP 转发待后续接入
-            // （需 hyper-util 手动 accept+serve_connection），当前明确报错避免误用。
-            anyhow::bail!(
-                "HTTP over unix/fd 暂未实现，请将 connect.http.uri 配置为 tcp:// 形式"
-            );
+        HttpListener::Unix(l) => {
+            loop {
+                let (stream, _peer) = l.accept().await?;
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    // 每连接一个 service_fn：把 hyper 的 Incoming body 交给 axum Router。
+                    // axum Router 对请求 body 泛型，Incoming 满足其 HttpBody 约束，无需转码。
+                    let svc = service_fn(move |req| {
+                        let app = app.clone();
+                        async move { app.oneshot(req).await }
+                    });
+                    if let Err(e) = AutoConn::new(TokioExecutor::new())
+                        .serve_connection_with_upgrades(io, svc)
+                        .await
+                    {
+                        // 客户端断连/协议错误属常态，仅 debug 级记录，不打断监听循环
+                        log::emit(log::Ev::HttpConnError {
+                            local: "unix".to_string(),
+                            reason: e.to_string(),
+                        });
+                    }
+                });
+            }
         }
     }
     Ok(())

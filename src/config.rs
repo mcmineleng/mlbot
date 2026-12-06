@@ -519,9 +519,30 @@ impl Config {
                 Ok(out)
             }).transpose()?.unwrap_or_default();
 
-        if event.is_empty() {
-            anyhow::bail!("connect.event.uri 必须至少配置一个（万能 socket 总线）");
-        }
+        // connect.event.uri 未配置时不报错，回退到默认：
+        //   Unix  -> ws://unix:/run/mlbot.sock
+        //   Windows -> ws://unix:%LOCALAPPDATA%/Temp/mlbot/mlbot.sock（具名 UDS，用户可写目录）
+        let event = if event.is_empty() {
+            let default_uri = if cfg!(windows) {
+                let base = std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        // LOCALAPPDATA 缺失时兜底用 %TEMP% 或当前目录
+                        std::env::var_os("TEMP")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from("."))
+                    });
+                let sock = base.join("Temp").join("mlbot").join("mlbot.sock");
+                // UDS 路径统一用正斜杠（配置层 net.rs 亦按 / 归一）
+                let sock_str = sock.to_string_lossy().replace('\\', "/");
+                format!("ws://unix:{sock_str}")
+            } else {
+                "ws://unix:/run/mlbot.sock".to_string()
+            };
+            vec![parse_uri(&default_uri, &dir)?]
+        } else {
+            event
+        };
 
         let plugins_dir_raw = rc.plugins.as_ref().and_then(|p| p.dir.clone())
             .unwrap_or_else(|| "plugins".to_string());
