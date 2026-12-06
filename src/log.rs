@@ -149,8 +149,11 @@ pub enum Ev {
     PluginStartFailed { id: String, reason: String },
     PluginStarted { id: String, dir: String },
     PluginStartNoPid,
+    #[allow(dead_code)] // 预留：插件重启事件（随 restart_one 接线）
     PluginRestartDone { id: String, pid: u32 },
+    #[allow(dead_code)] // 预留：插件重启事件（随 restart_one 接线）
     PluginRestartNoPid { id: String },
+    #[allow(dead_code)] // 预留：插件重启事件（随 restart_one 接线）
     PluginRestartCmdFailed { id: String, reason: String },
     // ---- bus / codec / config / http ----
     PluginRegistered { id: String, capabilities: Vec<String> },

@@ -12,6 +12,7 @@ pub const CAP_WS: &str = "ws";
 pub const CAP_EVENT: &str = "event";
 pub const CAP_COMMAND: &str = "command"; // 配合 routes.command 使用
 
+#[allow(dead_code)] // 预留：由 platform 生成适配器 capability
 pub fn adapter_cap(platform: &str) -> String {
     format!("adapter:{}", platform)
 }

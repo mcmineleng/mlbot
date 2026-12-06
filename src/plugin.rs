@@ -18,6 +18,7 @@ use crate::config::{self, Manifest, PluginEntry};
 const START_PID_GRACE_MS: u64 = 500;
 
 #[derive(Debug)]
+#[allow(dead_code)] // 部分字段为插件 reload/restart 预留，暂未全量接线
 pub struct RunningPlugin {
     pub id: String,
     pub dir: PathBuf,
@@ -151,7 +152,6 @@ impl PluginManager {
         // 孤儿 daemon -> 脚本自行拉后台进程并 echo $! 回写，走下面 stdout 读取分支。
         #[cfg(unix)]
         unsafe {
-            use std::os::unix::process::CommandExt as _;
             cmd.pre_exec(|| {
                 let pid = libc::getpid();
                 let val = std::ffi::CString::new(pid.to_string())
@@ -243,6 +243,7 @@ impl PluginManager {
         Ok(())
     }
 
+    #[allow(dead_code)] // 预留：插件热重载 API
     pub async fn reload_one(&self, id: &str) -> anyhow::Result<()> {
         let guard = self.inner.lock().await;
         if let Some(rp) = guard.plugins.get(id) {
@@ -257,6 +258,7 @@ impl PluginManager {
         Ok(())
     }
 
+    #[allow(dead_code)] // 预留：插件重启 API
     pub async fn restart_one(&self, id: &str) -> anyhow::Result<()> {
         let (has_custom, pid, dir) = {
             let guard = self.inner.lock().await;
@@ -327,6 +329,7 @@ fn spawn_shell_detached(
 
 /// 运行脚本并捕获 stdout（用于自定义 restart 读回新 PID）。
 /// 注入 PLUGIN_PID（旧 PID）与 MLBOT_SOCKET，cwd 设为插件目录。
+#[allow(dead_code)] // 预留：自定义 restart 脚本捕获
 async fn run_script_capture(
     cmd: &str,
     pdir: &std::path::Path,
@@ -362,6 +365,7 @@ async fn run_script_capture(
 }
 
 /// 从脚本输出里解析回传的 PID：取最后一个非空行，需为纯数字。
+#[allow(dead_code)] // 预留：自定义 restart 回传 PID 解析
 fn parse_reported_pid(out: &str) -> Option<u32> {
     let mut last: Option<u32> = None;
     for line in out.lines() {
@@ -409,6 +413,7 @@ fn signal_child(child: &mut Child, policy: &str) {
 }
 
 /// 发 SIGHUP（reload 缺省）。仅 Unix。
+#[allow(dead_code)] // 预留：reload 缺省信号
 fn send_hup(pid: u32) {
     #[cfg(unix)]
     unsafe {

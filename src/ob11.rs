@@ -34,7 +34,6 @@ use crate::bus::Bus;
 use crate::config::{AdapterSpec, Endpoint};
 use crate::proto::{ActionCall, Envelope};
 
-type Ws = WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
 pub async fn run_adapter(bus: Arc<Bus>, spec: &AdapterSpec) -> anyhow::Result<()> {
     match spec.role {

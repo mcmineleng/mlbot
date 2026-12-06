@@ -424,6 +424,7 @@ pub struct Config {
     pub plugins_dir: PathBuf,
     pub exit_signal: String,
     pub exit_timeout_secs: u64,
+    #[allow(dead_code)] // 预留：指令前缀，尚未接入派发
     pub command_prefix: String,
     /// 运行插件脚本用的 shell（Windows 下固定 cmd，忽略此值）
     pub plugin_shell: String,
@@ -608,6 +609,7 @@ pub struct Manifest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // name/author/desc/descfile 为清单展示预留，暂仅反序列化
 pub struct ManifestInfo {
     pub id: String,
     pub name: Option<String>,

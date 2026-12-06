@@ -12,6 +12,7 @@ pub enum Listener {
 }
 
 impl Listener {
+    #[allow(dead_code)] // 预留：Listener 统一 accept 封装
     pub async fn accept(&self) -> anyhow::Result<Stream> {
         Ok(match self {
             Listener::Tcp(l) => {
@@ -72,7 +73,7 @@ pub fn listen(ep: &Endpoint) -> anyhow::Result<Listener> {
 /// 供 axum 使用的监听器归一化（http/ws 复用）。
 pub enum HttpListener {
     Tcp(TcpListener),
-    Unix(UnixListener),
+    Unix(#[allow(dead_code)] UnixListener),
 }
 
 pub fn listen_http(se: &SchemeEndpoint) -> anyhow::Result<HttpListener> {

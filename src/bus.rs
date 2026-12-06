@@ -12,6 +12,7 @@ use crate::proto::{Envelope, Register, Routes};
 
 /// 一个已注册的插件客户端。out 为该连接写端的发送句柄。
 #[derive(Debug)]
+#[allow(dead_code)] // id/platform 为按平台路由预留
 pub struct Client {
     pub id: String,
     pub caps: Vec<String>,
@@ -134,6 +135,7 @@ impl Bus {
         self.inner.adapters.get(platform).map(|v| v.clone())
     }
     /// 任取一个 adapter（platform 省略时广播用）
+    #[allow(dead_code)] // 预留：任取一个已连适配器
     pub fn any_adapter(&self) -> Option<String> {
         self.inner.adapters.iter().next().map(|v| v.clone())
     }
@@ -204,6 +206,7 @@ impl Bus {
     }
 
     /// 所有已注册插件 id。
+    #[allow(dead_code)] // 预留：列出已连客户端
     pub fn client_ids(&self) -> Vec<String> {
         self.inner.clients.iter().map(|e| e.key().clone()).collect()
     }
