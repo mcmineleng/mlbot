@@ -110,26 +110,27 @@ fn print_version_json() {
     println!("{json}");
 }
 
-/// --build-info：详细构建信息（人类可读多行）。
+/// --build-info：单行 `name version (mode,key=value,...)`（对齐 qxgettext 风格）。
+/// mode 作为括号内首项（无 key），其余为逗号分隔的 key=value。
 fn print_build_info() {
-    let dirty = if generated::BUILD_DIRTY { " (dirty)" } else { "" };
-    println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-    println!("mode    {}", build_mode());
-    println!("commit  {}{}", generated::BUILD_COMMIT, dirty);
-    println!("target  {}", generated::BUILD_TARGET);
-    println!("built   {}", generated::BUILD_TIME);
+    let static_locales = generated::STATIC_LOCALES
+        .iter()
+        .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(", ");
     println!(
-        "rustc   {} ({})",
-        generated::BUILD_RUSTC_VERSION, generated::BUILD_RUSTC_COMMIT
-    );
-    println!("rustc built {}", generated::BUILD_RUSTC_BUILT_TIME);
-    println!(
-        "locales static=[{}] dynamic=[{}] fallback=[{}]",
-        generated::STATIC_LOCALES
-            .iter()
-            .map(|(n, _)| *n)
-            .collect::<Vec<_>>()
-            .join(", "),
+        "{} {} ({},rustc_version={},rustc_commit={},rustc_built_time={},target={},built_time={},commit={},dirty={},locales_static=[{}],locales_dynamic=[{}],locales_fallback=[{}])",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        build_mode(),
+        generated::BUILD_RUSTC_VERSION,
+        generated::BUILD_RUSTC_COMMIT,
+        generated::BUILD_RUSTC_BUILT_TIME,
+        generated::BUILD_TARGET,
+        generated::BUILD_TIME,
+        generated::BUILD_COMMIT,
+        generated::BUILD_DIRTY,
+        static_locales,
         generated::DYNAMIC_LOCALES.join(", "),
         generated::FALLBACK_LIST.join(", "),
     );
