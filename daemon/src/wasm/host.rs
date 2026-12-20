@@ -639,11 +639,7 @@ fn register_ret_and_poll_fns(linker: &mut Linker<HostState>) -> anyhow::Result<(
     linker.func_wrap(
         "mlbot",
         // 响应写入后通知 server 侧等待者（channel 由 http::set_wasm_notify 安装）
-static HTTP_NOTIFY: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(String, u64)>> = std::sync::OnceLock::new();
-pub fn install_http_notify(tx: tokio::sync::mpsc::UnboundedSender<(String, u64)>) { let _ = HTTP_NOTIFY.set(tx); }
-fn notify_http(plugin: &str, id: u64) { if let Some(tx)=HTTP_NOTIFY.get() { let _=tx.send((plugin.to_string(),id)); } }
-
-"http_respond",
+        "http_respond",
         |mut c: Caller<'_, HostState>,
          req_id: i64,
          status: i32,
@@ -671,6 +667,11 @@ fn notify_http(plugin: &str, id: u64) { if let Some(tx)=HTTP_NOTIFY.get() { let 
     )?;
     Ok(())
 }
+
+// 响应写入后通知 server 侧等待者（channel 由 http::install_http_notify 安装）
+static HTTP_NOTIFY: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(String, u64)>> = std::sync::OnceLock::new();
+pub fn install_http_notify(tx: tokio::sync::mpsc::UnboundedSender<(String, u64)>) { let _ = HTTP_NOTIFY.set(tx); }
+fn notify_http(plugin: &str, id: u64) { if let Some(tx)=HTTP_NOTIFY.get() { let _=tx.send((plugin.to_string(),id)); } }
 
 fn now_ts() -> i64 {
     chrono::Utc::now().timestamp()

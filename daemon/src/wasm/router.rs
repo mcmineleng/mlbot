@@ -94,10 +94,11 @@ impl Router {
     }
 
     pub fn list(&self) -> Vec<crate::wasm::abi::RouteDecl> {
-        let t = self.table.lock().unwrap();
-        t.values().flatten().map(|r| crate::wasm::abi::RouteDecl {
+        let t = self.inner.lock().unwrap();
+        t.http.iter().chain(t.ws.iter()).map(|r| crate::wasm::abi::RouteDecl {
             path: r.path.clone(),
             kind: match r.kind { Kind::Exact => "exact", Kind::Prefix => "prefix", Kind::Root => "root" }.into(),
             mode: match r.mode { Mode::Normal => "normal", Mode::Force => "force" }.into(),
         }).collect()
     }
+}

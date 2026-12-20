@@ -33,7 +33,7 @@ pub(crate) struct AppState {
     pub(crate) local: String,
     pub(crate) socks: PluginSockAlloc,
     pub(crate) wasm_pm: Option<crate::plugin::PluginManager>,
-    pub(crate) wasm_http_waiters: Option<Arc<Mutex<std::collections::HashMap<(String, u64), tokio::sync::oneshot::Sender<Response<Body>>>>>,
+    pub(crate) wasm_http_waiters: Option<Arc<Mutex<std::collections::HashMap<(String, u64), tokio::sync::oneshot::Sender<Response<Body>>>>>>,
 }
 
 /// 启动一个 HTTP/WS 监听端点。
