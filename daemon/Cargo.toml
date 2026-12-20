@@ -74,3 +74,19 @@ libc = "0.2"
 [build-dependencies]
 qx-locale = "=0.2.0-beta.1"
 toml = "0.8"
+
+# ---- i18n 构建配置（build.rs 读 [package.metadata.mlbot.i18n]，配置法）----
+#   inputs / outputs        输入输出目录（相对项目根）
+#   fallback_list           兜底语言列表
+#   [.static] all           true=非内置语言也静态嵌入(include_bytes!)，默认 false（走部署 .locale）
+#   [.static] fallback      all=false 时，是否把 fallback_list 里的语言静态嵌入
+#   [.static.locale.<TAG>]  all=false 时，单独指定某语言静态/动态
+# 注：C/POSIX 恒为内置表（render_builtin_rs -> qx_builtin.rs），不受 static 开关控制。
+[package.metadata.mlbot.i18n]
+inputs = "i18n"
+outputs = "i18n_outputs"
+fallback_list = ["C", "en_US", "zh_CN"]
+
+[package.metadata.mlbot.i18n.static]
+all = false
+fallback = false

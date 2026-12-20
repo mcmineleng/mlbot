@@ -22,6 +22,11 @@ mod storage;
 mod wasm;
 mod ws;
 
+/// build.rs 生成的构建信息 + i18n 语言清单常量（--version / --build-info 用）。
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/generated_locales.rs"));
+}
+
 use install_stream::{InstallLimits, InstallManager};
 use pluginsock::PluginSockAlloc;
 use server::CtlAction;
@@ -40,6 +45,10 @@ struct Flags {
     install_zip: Option<std::path::PathBuf>,
     install_into: Option<std::path::PathBuf>,
     config_file: Option<std::path::PathBuf>,
+    /// --version / -V：打印版本与构建信息后退出。
+    version: bool,
+    /// --build-info：打印详细构建信息（JSON 友好）后退出。
+    build_info: bool,
 }
 
 impl Flags {
@@ -50,6 +59,8 @@ impl Flags {
             install_zip: None,
             install_into: None,
             config_file: None,
+            version: false,
+            build_info: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
@@ -59,11 +70,49 @@ impl Flags {
                 "install" => f.install_zip = it.next().map(std::path::PathBuf::from),
                 "--into" => f.install_into = it.next().map(std::path::PathBuf::from),
                 "--config" => f.config_file = it.next().map(std::path::PathBuf::from),
+                "--version" | "-V" => f.version = true,
+                "--build-info" => f.build_info = true,
                 _ => {}
             }
         }
         f
     }
+}
+
+/// 打印版本信息（--version）。
+fn print_version() {
+    let dirty = if generated::BUILD_DIRTY { " (dirty)" } else { "" };
+    println!("mlbot {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "commit {}{}  target {}",
+        generated::BUILD_COMMIT,
+        dirty,
+        generated::BUILD_TARGET
+    );
+    println!("built  {}", generated::BUILD_TIME);
+    println!(
+        "rustc  {} ({})",
+        generated::BUILD_RUSTC_VERSION, generated::BUILD_RUSTC_COMMIT
+    );
+}
+
+/// 打印详细构建信息（--build-info），单行 JSON。
+fn print_build_info() {
+    let json = serde_json::json!({
+        "name": env!("CARGO_PKG_NAME"),
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": generated::BUILD_COMMIT,
+        "dirty": generated::BUILD_DIRTY,
+        "target": generated::BUILD_TARGET,
+        "build_time": generated::BUILD_TIME,
+        "rustc_version": generated::BUILD_RUSTC_VERSION,
+        "rustc_commit": generated::BUILD_RUSTC_COMMIT,
+        "rustc_built_time": generated::BUILD_RUSTC_BUILT_TIME,
+        "static_locales": generated::STATIC_LOCALES,
+        "dynamic_locales": generated::DYNAMIC_LOCALES,
+        "fallback_list": generated::FALLBACK_LIST,
+    });
+    println!("{json}");
 }
 
 /// 是否给文本日志上色。规则：
@@ -91,6 +140,14 @@ fn log_use_color() -> bool {
 #[tokio::main]
 async fn main() {
     let flags = Flags::parse();
+    if flags.build_info {
+        print_build_info();
+        std::process::exit(0);
+    }
+    if flags.version {
+        print_version();
+        std::process::exit(0);
+    }
     hide_ctrl_c_echo();
     if let Some(zip) = flags.install_zip.clone() {
         let cfg = config::Config::load().unwrap_or_default();
