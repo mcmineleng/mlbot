@@ -285,7 +285,7 @@ impl PluginManager {
 }
 
 /// 框架日志环形缓冲访问（供 store_query 查询用）。
-pub fn recent_logs_ref() -> &'static Mutex<VecDeque<serde_json::Value>> {
+pub fn recent_logs_ref() -> &'static std::sync::Mutex<VecDeque<serde_json::Value>> {
     store_query::recent_logs()
 }
 

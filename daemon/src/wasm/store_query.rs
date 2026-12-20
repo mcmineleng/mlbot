@@ -250,7 +250,7 @@ pub fn query_log(base_dir: &Path, cond: &QueryCond) -> anyhow::Result<String> {
     if out.len() < cond.limit.unwrap_or(usize::MAX) {
         let re = cond.regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
         {
-            let mut guard = recent_logs().lock().unwrap();
+            let guard = recent_logs().lock().unwrap();
             for e in guard.iter().rev() {
                 if match_cond(e, cond, &re) { out.push(e.clone()); if out.len() >= cond.limit.unwrap_or(usize::MAX) { break; } }
             }
