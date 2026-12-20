@@ -39,8 +39,12 @@ fn main() {
     let out_locales = root.join("i18n_outputs");
     std::fs::create_dir_all(&out_locales).expect("创建 i18n_outputs 失败");
 
+    let src_strs: Vec<&str> = sources
+        .iter()
+        .map(|p| p.to_str().expect("路径非 UTF-8"))
+        .collect();
     let res = qx_locale::encode_locale_file(
-        &sources.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+        &src_strs,
         out_locales.to_str().expect("路径非 UTF-8"),
         "mlbot", // domain：框架自己
     )
