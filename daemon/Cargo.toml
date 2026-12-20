@@ -74,8 +74,8 @@ libc = "0.2"
 [build-dependencies]
 qx-locale = "=0.2.0-beta.1"
 toml = "0.8"
-# build.rs 读 [package.metadata.mlbot.i18n] 用 serde derive 反序列化配置
-serde = { version = "1", features = ["derive"] }
+# 注意：build.rs 读 [package.metadata.mlbot.i18n] 用手解析 toml::Value，
+# 不依赖 serde derive，故 build-dependencies 无需 serde。
 
 # ---- i18n 构建配置（build.rs 读 [package.metadata.mlbot.i18n]，配置法）----
 #   inputs / outputs        输入输出目录（相对项目根）

@@ -25,8 +25,6 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 const DOMAIN: &str = "mlbot";
 const DEFAULT_INPUTS: &str = "i18n";
 const DEFAULT_OUTPUTS: &str = "i18n_outputs";
@@ -148,12 +146,11 @@ fn main() {
 
 // ---------------------------------------------------------------- config
 
-#[derive(Debug, Deserialize)]
-#[serde(default)]
+#[derive(Debug)]
 struct Config {
     inputs: String,
     outputs: String,
-    #[serde(rename = "static")]
+    /// [package.metadata.mlbot.i18n.static]
     static_: StaticCfg,
     fallback_list: Vec<String>,
 }
@@ -169,8 +166,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(default)]
+#[derive(Debug)]
 struct StaticCfg {
     all: bool,
     fallback: bool,
@@ -188,21 +184,55 @@ impl Default for StaticCfg {
 }
 
 /// 从 Cargo.toml 的 [package.metadata.mlbot.i18n] 读配置；缺失则给默认。
+/// 手解析 toml::Value，不引 serde derive，避免 build-dependencies 多挂 serde。
 fn read_config(manifest_dir: &Path) -> Config {
+    let mut cfg = Config::default();
     let text = match std::fs::read_to_string(manifest_dir.join("Cargo.toml")) {
         Ok(t) => t,
-        Err(_) => return Config::default(),
+        Err(_) => return cfg,
     };
     let val: toml::Value = match text.parse() {
         Ok(v) => v,
-        Err(_) => return Config::default(),
+        Err(_) => return cfg,
     };
-    val.get("package")
+    let i18n = match val
+        .get("package")
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("mlbot"))
         .and_then(|b| b.get("i18n"))
-        .and_then(|i| i.clone().try_into::<Config>().ok())
-        .unwrap_or_default()
+    {
+        Some(i) => i,
+        None => return cfg,
+    };
+
+    if let Some(s) = i18n.get("inputs").and_then(|v| v.as_str()) {
+        cfg.inputs = s.to_string();
+    }
+    if let Some(s) = i18n.get("outputs").and_then(|v| v.as_str()) {
+        cfg.outputs = s.to_string();
+    }
+    if let Some(arr) = i18n.get("fallback_list").and_then(|v| v.as_array()) {
+        cfg.fallback_list = arr
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+            .collect();
+    }
+    if let Some(st) = i18n.get("static") {
+        if let Some(b) = st.get("all").and_then(|v| v.as_bool()) {
+            cfg.static_.all = b;
+        }
+        if let Some(b) = st.get("fallback").and_then(|v| v.as_bool()) {
+            cfg.static_.fallback = b;
+        }
+        if let Some(tbl) = st.get("locale").and_then(|v| v.as_table()) {
+            for (k, v) in tbl {
+                if let Some(b) = v.as_bool() {
+                    cfg.static_.locale.insert(k.clone(), b);
+                }
+            }
+        }
+    }
+    cfg
 }
 
 fn is_builtin(locale: &str) -> bool {
