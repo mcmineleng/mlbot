@@ -32,6 +32,8 @@ pub(crate) struct AppState {
     pub(crate) bus: Bus,
     pub(crate) local: String,
     pub(crate) socks: PluginSockAlloc,
+    pub(crate) wasm_pm: Option<crate::plugin::PluginManager>,
+    pub(crate) wasm_http_waiters: Option<Arc<Mutex<std::collections::HashMap<(String, u64), tokio::sync::oneshot::Sender<Response<Body>>>>>,
 }
 
 /// 启动一个 HTTP/WS 监听端点。
@@ -40,6 +42,24 @@ pub(crate) struct AppState {
 /// 同时支持普通 HTTP 路由与 WS 升级（见 fallback_handler 的 is_ws_upgrade 分支）：
 /// TCP 走 axum::serve + graceful_shutdown；UDS/FD 走 hyper-util 手动 accept + serve_connection_with_upgrades，
 /// 该 builder 自动处理 HTTP/1.1 升级，故 WS 路由在 UDS 上同样生效。
+/// 安装 Wasm HTTP 通知：插件 http_respond 后唤醒 dispatch_wasm_http 的等待者
+pub fn spawn_wasm_http_reaper(waiters: Arc<Mutex<std::collections::HashMap<(String, u64), tokio::sync::oneshot::Sender<Response<Body>>>>>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, u64)>();
+    crate::wasm::host::install_http_notify(tx);
+    tokio::spawn(async move {
+        while let Some((owner, id)) = rx.recv().await {
+            if let Some(resp) = crate::wasm::host::take_http_resp(&owner, id) {
+                let mut g = waiters.lock().await;
+                if let Some(sender) = g.remove(&(owner, id)) {
+                    let mut b = Response::builder().status(resp.status.unwrap_or(200));
+                    for (k, v) in resp.headers { b = b.header(k, v); }
+                    let _ = sender.send(b.body(Body::from(resp.body)).unwrap_or_else(|_| bad_request()));
+                }
+            }
+        }
+    });
+}
+
 pub async fn serve(
     se: &crate::config::SchemeEndpoint,
     bus: Bus,
@@ -119,6 +139,44 @@ pub async fn serve(
 }
 
 /// 兜底：查路由表。命中则转发给插件；否则返回空 200。
+/// 把 HTTP 请求投给 Wasm 插件并等待 http_respond（超时 30s → 502）。
+async fn dispatch_wasm_http(
+    st: &AppState,
+    owner: &str,
+    rest_path: &str,
+    req: Request<axum::body::Body>,
+) -> Response<axum::body::Body> {
+    use tokio::time::timeout;
+    let Some(mb) = crate::wasm::registry::mailbox_of(owner) else {
+        return bad_request();
+    };
+    let req_id = mb.next_http_id();
+    let method = req.method().to_string();
+    let uri = req.uri().clone();
+    let headers: std::collections::HashMap<String, String> = req.headers().iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_lowercase(), v.to_string())))
+        .collect();
+    let body = match axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024).await {
+        Ok(b) => b.to_vec(),
+        Err(_) => return bad_request(),
+    };
+    mb.push_http(crate::wasm::host::PendingHttpRequest {
+        req_id, method, path: rest_path.to_string(),
+        query: uri.query().unwrap_or("").to_string(), headers, body,
+    });
+    let key = (owner.to_string(), req_id);
+    let (tx, rx) = tokio::sync::oneshot::channel::<Response<axum::body::Body>>();
+    if let Some(waiters) = st.wasm_http_waiters.as_ref() {
+        { let mut g = waiters.lock().await; g.insert(key, tx); }
+    }
+    let resp = timeout(std::time::Duration::from_secs(30), async {
+        match rx.await { Ok(r) => r, Err(_) => bad_request() }
+    }).await.unwrap_or_else(|_| {
+        let mut r = bad_request(); *r.status_mut() = axum::http::StatusCode::BAD_GATEWAY; r
+    });
+    resp
+}
+
 async fn fallback_handler(State(st): State<AppState>, req: Request) -> Response {
     let path = req.uri().path().to_string();
 

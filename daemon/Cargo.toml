@@ -3,7 +3,7 @@ members = ["."]
 
 [package]
 name = "mlbot"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2021"
 authors = ["mcmineleng"]
 description = "聊天机器人，专注于指令处理，没有 AI 逻辑。一切皆 OneBot v11。"
@@ -49,6 +49,15 @@ hex = "0.4"
 # i18n：运行时按需把 <语言>.mp 解码成 key -> 文本 的 map
 rmp-serde = "1"
 
+# ---- Wasm 插件运行器（实验期：JIT，引擎选 Wasmtime）----
+# 硬门槛：JIT+AOT 双支持 / 注入宿主函数 / 宿主调 Wasm 导出 / 一插件一 Store 可 drop 真卸载。
+# 实验期走 JIT + Cranelift；AOT 用 `wasmtime compile` 预编译 .cwasm，将来切 AOT 不换引擎。
+wasmtime = { version = "28", features = ["cache", "cranelift", "component-model", "async"] }
+wasmtime-wasi = "28"
+
+# i18n：qx-locale（domain 隔离，构建期 TOML->MessagePack，运行期查表；C/POSIX 内置）
+qx-locale = "=0.2.0-beta.1"
+
 # OneBot v11 现成协议库（应用端反向 WS + Event/Action/Resp 类型），不手写协议
 # feature: websocket=正向/反向WS, app-obc=应用端OBC, http=HTTP通讯
 # 只用它的 OneBot v11 事件类型做校验/归一化，传输层自带（tokio-tungstenite），
@@ -58,7 +67,7 @@ rmp-serde = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# build.rs 把项目根 i18n/*.toml 合并成一份 toml，再按语言编码成 MessagePack
+# build.rs：i18n/ 源 TOML -> qx-locale 编码（C 静态内置 + zh_CN 动态 .locale）
 [build-dependencies]
+qx-locale = "=0.2.0-beta.1"
 toml = "0.8"
-rmp-serde = "1"

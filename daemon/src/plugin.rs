@@ -1,75 +1,97 @@
-//! 插件进程管理：读 plugins.toml + manifest.toml，spawn 子进程，注入 MLBOT_SOCKET；
-//! 管理 start/stop/restart/reload 生命周期（命令优先，缺省走信号）。
-//! 所有命令均直接执行（不起 shell）；stop/restart/reload 额外注入 PLUGIN_PID 作为插件 PID。
-//! 信号相关逻辑仅 Unix；Windows 用 Child::kill 强杀。
+//! 插件管理（纯 Wasm 运行器）：一插件一 Store + 独立线程跑 plugin_main；
+//! stop/reload 经 mpsc 控制通道在插件安全点（ctl_poll）生效，死循环由 epoch 中断兜底；
+//! drop Store = 真卸载。子进程插件模型已废弃。
 
 use crate::log;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::config::{self, Manifest, PluginEntry};
+use crate::config::{self, Manifest};
+use crate::wasm::engine::{self, ModuleCache, WasmPlugin};
+use crate::wasm::host::HostState;
+use crate::wasm::registry::{
+    self, ctl_channel, CtlMsg, CtlTx, PluginMailbox,
+};
+use crate::wasm::router::Router;
+use crate::wasm::services::{self, RealServices, SharedServices};
+use crate::wasm::uds_tunnels::UdsTunnels;
+
+/// 历史事件存储上限（内存侧；落盘由 storage 层负责）
+const LOG_MEM_LIMIT: usize = 2000;
 
 #[derive(Debug)]
-#[allow(dead_code)] // 部分字段为插件 reload/restart 预留，暂未全量接线
-pub struct RunningPlugin {
-    pub id: String,
-    pub dir: PathBuf,
-    pub child: Option<Child>,
-    /// 当前插件进程的有效 PID：mlbot 自己 spawn 的取 child.id()；
-    /// 若是自定义 restart 脚本自行拉起、并把新 PID 写回，则记在这里。
-    pub pid: Option<u32>,
-    pub start_cmd: Option<String>,
-    pub stop_cmd: Option<String>,
-    pub restart_cmd: Option<String>,
-    pub reload_cmd: Option<String>,
-}
-
-impl RunningPlugin {
-    /// 生效 PID：优先外部写回的 pid，其次子进程的 pid。
-    fn effective_pid(&self) -> Option<u32> {
-        self.pid
-            .or_else(|| self.child.as_ref().and_then(|c| c.id()))
-    }
+pub struct RunningWasm {
+    pub name: String,
+    pub stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub handle: Option<std::thread::JoinHandle<i32>>,
+    ctl_tx: CtlTx,
 }
 
 #[derive(Clone)]
 pub struct PluginManager {
     inner: Arc<Mutex<ManagerInner>>,
-    mlbot_socket: String,
-    exit_signal: String,
-    exit_timeout_secs: u64,
-    /// 配置目录：插件数据/缓存目录都挂在它下面
+    modules: ModuleCache,
+    services: SharedServices,
+    router: Router,
+    uds: UdsTunnels,
     base_dir: PathBuf,
+    exit_timeout_secs: u64,
+    /// 框架日志环形缓冲（供插件 query_log 查 framework 域）
+    log_ring: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
 struct ManagerInner {
-    plugins: HashMap<String, RunningPlugin>,
+    plugins: HashMap<String, RunningWasm>,
 }
 
 impl PluginManager {
     pub fn new(
-        mlbot_socket: String,
-        exit_signal: String,
+        _mlbot_socket: String,
+        _exit_signal: String,
         exit_timeout_secs: u64,
         base_dir: PathBuf,
+    ) -> Self {
+        Self::with_services(
+            base_dir.clone(),
+            Arc::new(RealServices::new(base_dir.clone())) as SharedServices,
+            exit_timeout_secs,
+        )
+    }
+
+    /// 测试/注入用：自定义 HostServices 实现。
+    pub fn with_services(
+        base_dir: PathBuf,
+        services: SharedServices,
+        exit_timeout_secs: u64,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ManagerInner {
                 plugins: HashMap::new(),
             })),
-            mlbot_socket,
-            exit_signal,
-            exit_timeout_secs,
+            modules: ModuleCache::new(),
+            services,
+            router: Router::new(),
+            uds: UdsTunnels::new(),
             base_dir,
+            exit_timeout_secs,
+            log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(LOG_MEM_LIMIT))),
         }
     }
 
-    /// 扫描 plugins.toml，校验 manifest（id 必须一致），启动全部插件。
+    pub fn router(&self) -> &Router {
+        &self.router
+    }
+
+    pub fn uds(&self) -> &UdsTunnels {
+        &self.uds
+    }
+
+    /// 扫描 plugins.toml，启动全部启用插件。
     pub async fn start_all(&self, base_dir: &PathBuf, plugins_dir: &PathBuf) -> anyhow::Result<()> {
         let entries = config::load_plugins(base_dir)?;
         for e in entries {
@@ -86,387 +108,225 @@ impl PluginManager {
         Ok(())
     }
 
-    async fn start_one(&self, plugins_dir: &PathBuf, e: &PluginEntry) -> anyhow::Result<()> {
-        let pdir = plugins_dir.join(e.dir_name());
-        let manifest = Manifest::load(&pdir)?;
-        if manifest.info.id != e.id {
-            anyhow::bail!(
-                "manifest id({}) 与 plugins.toml id({}) 不一致，拒载",
-                manifest.info.id,
-                e.id
-            );
-        }
-        let run = manifest.run.clone().unwrap_or_default();
-
-        // start/stop/... 按当前平台解析（写 sh/cmd 分流，或旧写法 command.start）
-        let start_cmd = run.start();
-        let stop_cmd = run.stop();
-        let restart_cmd = run.restart();
-        let reload_cmd = run.reload();
-
-        let mut rp = RunningPlugin {
-            id: e.id.clone(),
-            dir: pdir.clone(),
-            child: None,
-            pid: None,
-            start_cmd: start_cmd.clone(),
-            stop_cmd: stop_cmd.clone(),
-            restart_cmd: restart_cmd.clone(),
-            reload_cmd: reload_cmd.clone(),
-        };
-
-        if let Some(start) = start_cmd {
-            // start 直接执行（不起 shell）：spawn 出的就是插件进程本体，PID 取 child.id()。
-            // 不读 stdout 回写，也不注入 PLUGIN_PID（启动阶段注入无意义）。
-            let mut child = self.spawn_start(&start, &pdir, &e.id)?;
-            pump_stderr(&mut child, &e.id, "plugins_stderr");
-            rp.pid = child.id();
-            rp.child = Some(child);
-        } else {
-            // 没有 start：尝试直接 exec 目录内的同名可执行
-            let candidate = pdir.join(&e.id);
-            if candidate.exists() {
-                let mut cmd = Command::new(candidate);
-                self.setup_cmd(&mut cmd, &pdir, &e.id);
-                let mut child = cmd.spawn()?;
-                pump_stderr(&mut child, &e.id, "plugins_stderr");
-                rp.pid = child.id();
-                rp.child = Some(child);
-            }
+    /// 启动单插件：编译/取缓存 Module → 建 Store+Instance → 开线程跑 plugin_main。
+    pub async fn start_one(
+        &self,
+        plugins_dir: &PathBuf,
+        entry: &config::PluginEntry,
+    ) -> anyhow::Result<()> {
+        let dir_name = entry.dir_name().to_string();
+        let plugin_dir = plugins_dir.join(&dir_name);
+        let wasm_path = engine::resolve_wasm_path(&plugin_dir);
+        if !wasm_path.exists() {
+            anyhow::bail!("插件 {} 未找到 wasm 产物: {}", entry.id, wasm_path.display());
         }
 
-        log::emit(log::Ev::PluginStarted {
-            id: e.id.clone(),
-            dir: pdir.display().to_string(),
-        });
-        self.inner.lock().await.plugins.insert(e.id.clone(), rp);
-        Ok(())
-    }
+        let manifest = Manifest::load(&plugin_dir).ok();
+        let module = self.modules.get_or_compile(&wasm_path)?;
 
-    /// 直接执行 start 命令（不起 shell）：spawn 出的就是插件进程本体，PID 取 child.id()。
-    /// 不读 stdout 回写，也不注入 PLUGIN_PID（启动阶段注入无意义）。
-    fn spawn_start(&self, start: &str, pdir: &std::path::Path, plugin_id: &str) -> anyhow::Result<Child> {
-        let (program, args) = command_tokens(start);
-        anyhow::ensure!(!program.is_empty(), "start 命令为空");
-        let mut cmd = Command::new(resolve_program(&program, pdir));
-        cmd.args(args);
-        self.setup_cmd(&mut cmd, pdir, plugin_id);
-        Ok(cmd.spawn()?)
-    }
+        let mailbox = PluginMailbox::new();
+        registry::register_mailbox(&entry.id, mailbox.clone());
+        let (ctl_tx, ctl_rx) = ctl_channel();
 
-    fn setup_cmd(&self, cmd: &mut Command, pdir: &std::path::Path, plugin_id: &str) {
-        cmd.current_dir(pdir)
-            .env("MLBOT_SOCKET", &self.mlbot_socket)
-            .stdin(Stdio::null())
-            // stdout 丢弃（避免污染框架的 --json 输出流）；stderr 交给框架捕获，
-            // 由 pump_stderr 逐行转成 log 帧，而不是靠进程继承直接透传。
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        inject_plugin_env(cmd, &self.base_dir, plugin_id);
-    }
+        let mut wasi_ctx = engine::build_wasi_ctx(&plugin_dir, manifest.as_ref())?;
+        let services: SharedServices = self.services.clone();
+        let router = self.router.clone();
+        let uds = self.uds.clone();
+        let name = entry.id.clone();
+        let mut plugin = WasmPlugin::instantiate_with_services(
+            &module,
+            &name,
+            wasi_ctx,
+            self.services.clone(),
+            self.router.clone(),
+            self.uds.clone(),
+            mailbox,
+            ctl_rx,
+            services,
+            router,
+            uds,
+            mailbox,
+            ctl_rx,
+        )?;
+        // 线程启动前先设好插件自己的 i18n domain（见 engine.rs 注释约定）
+        plugin.host_state_mut().plugin_domain = name.clone();
 
-    /// 对端 PID 是否为框架自己 spawn 的插件进程（含脚本写回的新 PID）。
-    /// 供万能 socket 按 SO_PEERCRED 做连接身份分级：命中 => 插件进程，否则外部连接。
-    pub fn is_owned_pid(&self, pid: u32) -> bool {
-        // 此处的同步快查用一个 try_lock：拿不到锁时视为非插件进程（保守），
-        // 避免阻塞 serve 的 accept 循环；正常启动期锁空闲，命中判定准确。
-        match self.inner.try_lock() {
-            Ok(guard) => guard
-                .plugins
-                .values()
-                .any(|rp| rp.effective_pid() == Some(pid)),
-            Err(_) => false,
-        }
-    }
+        let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let epoch = Arc::new(std::sync::atomic::AtomicU64::new(engine::GLOBAL_EPOCH.load(
+            std::sync::atomic::Ordering::SeqCst,
+        )));
+        let flag = stop_flag.clone();
+        let ep = epoch.clone();
+        let pname = name.clone();
 
-    /// 按 id 临时启动一个插件（不要求已在 plugins.toml 启用）。
-    /// 目录名默认取 id；若 plugins.toml 中配置了不同 dir，由调用方保证目录存在。
-    pub async fn start_by_id(&self, plugins_dir: &PathBuf, id: &str) -> anyhow::Result<()> {
-        let entry = PluginEntry {
-            id: id.to_string(),
-            dir: None,
-            enabled: Some(true),
-        };
-        self.start_one(plugins_dir, &entry).await
-    }
-
-    pub async fn stop_one(&self, id: &str) -> anyhow::Result<()> {
-        let mut guard = self.inner.lock().await;
-        if let Some(mut rp) = guard.plugins.remove(id) {
-            let pid = rp.effective_pid();
-            if let Some(cmd) = rp.stop_cmd.take() {
-                let _ = spawn_detached(
-                    &cmd, &rp.dir, pid, &self.mlbot_socket, &self.base_dir, id, "stop_stderr",
-                );
-            }
-            if let Some(mut child) = rp.child.take() {
-                drop(guard);
-                signal_child(&mut child, &self.exit_signal);
-                let _ = wait_timeout(child, self.exit_timeout_secs).await;
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(dead_code)] // 预留：插件热重载 API
-    pub async fn reload_one(&self, id: &str) -> anyhow::Result<()> {
-        let guard = self.inner.lock().await;
-        if let Some(rp) = guard.plugins.get(id) {
-            if let Some(cmd) = rp.reload_cmd.clone() {
-                let _ = spawn_detached(
-                    &cmd, &rp.dir, rp.effective_pid(), &self.mlbot_socket, &self.base_dir, id,
-                    "reload_stderr",
-                );
-            } else {
-                if let Some(pid) = rp.effective_pid() {
-                    send_hup(pid);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(dead_code)] // 预留：插件重启 API
-    pub async fn restart_one(&self, id: &str) -> anyhow::Result<()> {
-        let (has_custom, pid, dir) = {
-            let guard = self.inner.lock().await;
-            match guard.plugins.get(id) {
-                Some(p) => (p.restart_cmd.clone(), p.effective_pid(), p.dir.clone()),
-                None => return Ok(()),
-            }
-        };
-        if let Some(cmd) = has_custom {
-            // 自定义 restart：脚本负责停旧起新，并把新 PID 写到 stdout 最后一行回传。
-            // 同时注入 PLUGIN_PID（旧 PID）与 MLBOT_SOCKET 供脚本使用。
-            match run_script_capture(&cmd, &dir, pid, &self.mlbot_socket, &self.base_dir, id, "restart_stderr").await {
-                Ok(out) => {
-                    if let Some(new_pid) = parse_reported_pid(&out) {
-                        let mut guard = self.inner.lock().await;
-                        if let Some(rp) = guard.plugins.get_mut(id) {
-                            // 新进程由脚本自行拉起，不再由我们持有 Child 句柄
-                            rp.child = None;
-                            rp.pid = Some(new_pid);
-                        }
-                        log::emit(log::Ev::PluginRestartDone {
-                            id: id.to_string(),
-                            pid: new_pid,
+        let handle = std::thread::Builder::new()
+            .name(format!("wasm-{name}"))
+            .spawn(move || {
+                let code = match plugin.call_main("") {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log::emit(log::Ev::PluginError {
+                            id: pname.clone(),
+                            reason: format!("plugin_main 退出异常: {e}"),
                         });
-                    } else {
-                        log::emit(log::Ev::PluginRestartNoPid { id: id.to_string() });
+                        -1
                     }
+                };
+                // main 返回后尝试调 plugin_stop（优雅收尾），随后 drop(plugin) 真卸载
+                if let Err(e) = plugin.call_stop() {
+                    log::emit(log::Ev::PluginError {
+                        id: pname.clone(),
+                        reason: format!("plugin_stop 调用失败: {e}"),
+                    });
                 }
-                Err(err) => log::emit(log::Ev::PluginRestartCmdFailed {
-                    id: id.to_string(),
-                    reason: err.to_string(),
-                }),
-            }
+                drop(plugin);
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                code
+            })?;
+
+        let mut inner = self.inner.lock().await;
+        inner.plugins.insert(
+            name,
+            RunningWasm {
+                name: entry.id.clone(),
+                stop_flag,
+                epoch,
+                handle: Some(handle),
+                ctl_tx,
+            },
+        );
+        Ok(())
+    }
+
+    pub async fn start_by_id(&self, id: &str) -> anyhow::Result<()> {
+        let entries = config::load_plugins(&self.base_dir)?;
+        let plugins_dir = self.base_dir.join("plugins");
+        if let Some(e) = entries.into_iter().find(|e| e.id == id) {
+            self.start_one(&plugins_dir, &e).await
         } else {
-            // 缺省：先停再交由上层重建
-            self.stop_one(id).await.ok();
+            anyhow::bail!("插件 {id} 不在 plugins.toml 中")
+        }
+    }
+
+    /// 停止：先发 CtlMsg::Stop，再递增 epoch 打断阻塞中的插件；超时未退则强杀线程（epoch 二次）。
+    pub async fn stop_one(&self, id: &str) -> anyhow::Result<()> {
+        let running = {
+            let mut inner = self.inner.lock().await;
+            inner.plugins.remove(id)
+        };
+        let Some(mut r) = running else { return Ok(()) };
+        let _ = r.ctl_tx.send(CtlMsg::Stop);
+        r.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        engine::bump_epoch();
+        let handle = r.handle.take();
+        let timeout = Duration::from_secs(self.exit_timeout_secs.max(1));
+        let joined = tokio::task::spawn_blocking(move || {
+            let Some(h) = handle else { return true };
+            match h.join_timeout(timeout) {
+                Ok(Ok(_)) => true,
+                Ok(Err(_)) => false,
+                Err(_) => false,
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !joined {
+            // 仍未退：再 bump 一次 epoch（下一次 wasm 触碰即 trap），记日志不强行 abort
+            engine::bump_epoch();
+            log::emit(log::Ev::PluginError {
+                id: id.to_string(),
+                reason: format!("插件 {id} 未能在 {timeout:?} 内退出，已再次发送 epoch 中断"),
+            });
+        }
+        registry::unregister_mailbox(id);
+        self.router.unregister_plugin(id);
+        Ok(())
+    }
+
+    /// 重载：发 CtlMsg::Reload（插件 ctl_poll 感知；未导出 plugin_reload 时只通知）。
+    pub async fn reload_one(&self, id: &str) -> anyhow::Result<()> {
+        let inner = self.inner.lock().await;
+        if let Some(r) = inner.plugins.get(id) {
+            let _ = r.ctl_tx.send(CtlMsg::Reload);
+            engine::bump_epoch();
+            Ok(())
+        } else {
+            anyhow::bail!("插件 {id} 未运行")
+        }
+    }
+
+    pub async fn restart_one(&self, id: &str) -> anyhow::Result<()> {
+        let plugins_dir = self.base_dir.join("plugins");
+        let entry = {
+            let entries = config::load_plugins(&self.base_dir)?;
+            entries.into_iter().find(|e| e.id == id)
+        };
+        self.stop_one(id).await?;
+        if let Some(e) = entry {
+            self.start_one(&plugins_dir, &e).await?;
         }
         Ok(())
     }
 
     pub async fn shutdown_all(&self) {
         let ids: Vec<String> = {
-            let guard = self.inner.lock().await;
-            guard.plugins.keys().cloned().collect()
+            let inner = self.inner.lock().await;
+            inner.plugins.keys().cloned().collect()
         };
         for id in ids {
-            self.stop_one(&id).await.ok();
+            let _ = self.stop_one(&id).await;
         }
     }
-}
 
-/// 把子进程的 stderr 逐行转成框架 log 帧，走统一日志通道（渲染 + JSON + 历史查询）。
-/// source 用插件 ID、target 用传入的 `*_stderr` 类别、msg 为该行原文。
-/// 子进程必须已设 `Stdio::piped()`；take 走 stderr 后原 `Child` 仍可 id()/wait()。
-fn pump_stderr(child: &mut Child, plugin_id: &str, target: &'static str) {
-    let Some(stderr) = child.stderr.take() else {
-        return;
-    };
-    let source = plugin_id.to_string();
-    tokio::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            log::emit_plugin(
-                log::LogEntry {
-                    time: String::new(),      // 由 emit_plugin 用当前时刻强制覆盖
-                    time_zone: String::new(), // 由 emit_plugin 用本地时区强制覆盖
-                    level: log::Level::Info,
-                    source: String::new(),    // 由 emit_plugin 用 plugin_id 强制覆盖
-                    target: target.to_string(),
-                    target_msg: None,
-                    msg: Some(line),
-                    data: Default::default(),
-                },
-                &source,
-            );
-        }
-    });
-}
-
-/// 把命令字符串按空白拆成 (程序, 参数)。直接执行不起 shell，不做引号/变量展开。
-fn command_tokens(cmd: &str) -> (String, Vec<String>) {
-    let mut it = cmd.split_whitespace();
-    let program = it.next().unwrap_or("").to_string();
-    let args = it.map(|s| s.to_string()).collect();
-    (program, args)
-}
-
-/// 直接执行时解析程序路径：含路径分隔符的按原样（相对路径基于 cwd）；
-/// 否则若插件目录内存在同名文件则用它，交给 PATH 查找可执行文件。
-fn resolve_program(program: &str, pdir: &std::path::Path) -> String {
-    if program.contains('/') || program.contains('\\') {
-        return program.to_string();
+    /// 事件投递：推入插件 mailbox，插件在 main 循环里 poll_event 取。
+    pub fn dispatch_event(&self, plugin_id: &str, json: &str) -> bool {
+        registry::mailbox_of(plugin_id)
+            .map(|mb| mb.push_event(json))
+            .is_some()
     }
-    let local = pdir.join(program);
-    if local.exists() {
-        return local.to_string_lossy().into_owned();
+
+    /// 记录框架日志到环形缓冲（供插件 query_log scope=framework 查询）
+    pub fn push_framework_log(&self, entry: serde_json::Value) {
+        let mut ring = self.log_ring.lock().unwrap();
+        ring.push_back(entry.clone());
+        while ring.len() > LOG_MEM_LIMIT { ring.pop_front(); }
+        let mut g = recent_logs().unwrap().lock().unwrap();
+        g.push_back(entry);
+        while g.len() > LOG_MEM_LIMIT { g.pop_front(); }
     }
-    program.to_string()
-}
 
-/// 注入插件数据目录环境变量（start / stop / restart / reload 各路径一致）：
-///   MLBOT_PLUGIN_DATA  = <配置目录>/data/plugins/<id>
-///   MLBOT_PLUGIN_CACHE = <配置目录>/cache/<id>
-/// 顺手把目录建出来，插件拿来即可写文件。
-fn inject_plugin_env(cmd: &mut Command, base_dir: &std::path::Path, plugin_id: &str) {
-    let _ = crate::storage::ensure_plugin_dirs(base_dir, plugin_id);
-    cmd.env(
-        "MLBOT_PLUGIN_DATA",
-        crate::storage::data_dir(base_dir, plugin_id),
-    )
-    .env(
-        "MLBOT_PLUGIN_CACHE",
-        crate::storage::cache_dir(base_dir, plugin_id),
-    );
-}
-
-/// 直接执行控制命令（不起 shell），注入 PLUGIN_PID（插件 PID）与 MLBOT_SOCKET。
-/// stderr 由框架捕获转成 log 帧（source=plugin_id, target=stderr_target）。
-fn spawn_detached(
-    cmd: &str,
-    pdir: &std::path::Path,
-    plugin_pid: Option<u32>,
-    mlbot_socket: &str,
-    base_dir: &std::path::Path,
-    plugin_id: &str,
-    stderr_target: &'static str,
-) -> anyhow::Result<()> {
-    let (program, args) = command_tokens(cmd);
-    anyhow::ensure!(!program.is_empty(), "命令为空");
-    let mut c = Command::new(resolve_program(&program, pdir));
-    c.args(args)
-        .current_dir(pdir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .env("MLBOT_SOCKET", mlbot_socket);
-    inject_plugin_env(&mut c, base_dir, plugin_id);
-    if let Some(p) = plugin_pid {
-        c.env("PLUGIN_PID", p.to_string());
+    pub async fn list_running(&self) -> Vec<String> {
+        let inner = self.inner.lock().await;
+        inner.plugins.keys().cloned().collect()
     }
-    let mut child = c.spawn()?;
-    pump_stderr(&mut child, plugin_id, stderr_target);
-    Ok(())
-}
 
-/// 直接执行命令并捕获 stdout（用于自定义 restart 读回新 PID）。
-/// 注入 PLUGIN_PID（插件旧 PID）与 MLBOT_SOCKET，cwd 设为插件目录。
-#[allow(dead_code)] // 预留：自定义 restart 脚本捕获
-async fn run_script_capture(
-    cmd: &str,
-    pdir: &std::path::Path,
-    plugin_pid: Option<u32>,
-    mlbot_socket: &str,
-    base_dir: &std::path::Path,
-    plugin_id: &str,
-    stderr_target: &'static str,
-) -> anyhow::Result<String> {
-    let (program, args) = command_tokens(cmd);
-    anyhow::ensure!(!program.is_empty(), "命令为空");
-    let mut c = Command::new(resolve_program(&program, pdir));
-    c.args(args)
-        .current_dir(pdir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("MLBOT_SOCKET", mlbot_socket);
-    inject_plugin_env(&mut c, base_dir, plugin_id);
-    if let Some(p) = plugin_pid {
-        c.env("PLUGIN_PID", p.to_string());
+    /// 旧插件子进程 PID 归属判断：纯 Wasm 模型下恒 false。
+    pub fn is_owned_pid(&self, _pid: u32) -> bool {
+        false
     }
-    let mut child = c.spawn()?;
-    pump_stderr(&mut child, plugin_id, stderr_target);
-    let out = if let Some(mut so) = child.stdout.take() {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        let _ = so.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    } else {
-        String::new()
-    };
-    let _ = child.wait().await;
-    Ok(out)
 }
 
-/// 从脚本输出里解析回传的 PID：取最后一个非空行，需为纯数字。
-#[allow(dead_code)] // 预留：自定义 restart 回传 PID 解析
-fn parse_reported_pid(out: &str) -> Option<u32> {
-    let mut last: Option<u32> = None;
-    for line in out.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if let Ok(p) = t.parse::<u32>() {
-            last = Some(p);
+/// JoinHandle 超时等待扩展（std 的 JoinHandle 没有 timeout join；用 try_wait 轮询兜底）
+trait JoinTimeout<T> {
+    fn join_timeout(self, timeout: Duration) -> std::thread::Result<T>;
+}
+
+impl<T> JoinTimeout<T> for std::thread::JoinHandle<T> {
+    fn join_timeout(self, timeout: Duration) -> std::thread::Result<T> {
+        // std 无原生超时 join：轮询 is_finished + 短睡；超时返回 Err 语义由调用方处理。
+        let deadline = std::time::Instant::now() + timeout;
+        let mut h = Some(self);
+        loop {
+            let handle = h.as_ref().unwrap();
+            // 利用 is_finished 轮询（1ms 精度足够；退出应远快于超时）
+            if handle.is_finished() {
+                return h.take().unwrap().join();
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("join 超时".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
-    last
-}
-
-async fn wait_timeout(mut child: Child, secs: u64) -> anyhow::Result<()> {
-    let dur = tokio::time::Duration::from_secs(secs);
-    tokio::select! {
-        _ = child.wait() => {},
-        _ = tokio::time::sleep(dur) => {
-            let _ = child.kill().await;
-        }
-    }
-    Ok(())
-}
-
-/// 依策略发信号。Unix 用 kill(pid, sig)；Windows 仅支持 kill（强杀）。
-fn signal_child(child: &mut Child, policy: &str) {
-    #[cfg(unix)]
-    {
-        if let Some(pid) = child.id() {
-            let sig = match policy.to_uppercase().as_str() {
-                "SIGINT" => libc::SIGINT,
-                "SIGKILL" => libc::SIGKILL,
-                _ => libc::SIGTERM,
-            };
-            unsafe { libc::kill(pid as i32, sig) };
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows 无 POSIX 信号，直接强杀；policy 仅记录语义
-        let _ = policy;
-        let _ = child.start_kill();
-    }
-}
-
-/// 发 SIGHUP（reload 缺省）。仅 Unix。
-#[allow(dead_code)] // 预留：reload 缺省信号
-fn send_hup(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGHUP);
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
 }

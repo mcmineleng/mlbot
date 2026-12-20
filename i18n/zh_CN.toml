@@ -1,13 +1,11 @@
-# 框架语言源（构建期由 daemon/build.rs 合并 + 编码成 mp）
-# key 一律带引号且至少含一个 '.'，避免被 TOML 当成嵌套表；加载时框架自动加 "mlbot." 前缀。
-# 词语、整句都可以；同一语言可以分散在多个 toml 里，也可以一个文件写多个 [语言] 表。
+# qx-locale 动态语言源：zh_CN。构建期编码成 i18n_outputs/zh_CN/<domain>.locale，运行期按路径加载。
+# domain 不在文件内，由 build.rs 传入（框架 domain=mlbot）。
 
-[zh_CN]
+[locale.zh_CN]
 "log.level.debug" = "调试"
 "log.level.info" = "信息"
 "log.level.warn" = "警告"
 "log.level.error" = "错误"
-
 "target.boot" = "启动"
 "target.socket" = "框架通信Socket"
 "target.http" = "http"
@@ -17,11 +15,8 @@
 "target.codec" = "编解码"
 "target.config" = "配置"
 "target.panic" = "异常"
-
 "boot.framework" = "框架启动"
 "shutdown.signal" = "收到退出信号，正在关闭插件"
-
-# 框架日志正文模板（log.msg.*）：{字段} 由 log.rs 按事件字段替换，缺 key 时回退代码内中文。
 "log.msg.boot" = "框架启动；MLBOT_SOCKET={mlbot_socket}  插件目录={plugins_dir}"
 "log.msg.universal_listen_failed" = "框架通信 Socket {uri} 监听失败: {reason}"
 "log.msg.http_listen" = "HTTP 监听: {uri}"
@@ -81,10 +76,6 @@
 "log.msg.plugin_install_failed" = "插件安装失败: {reason}"
 "log.msg.panic" = "程序异常（panic）: {reason}"
 "log.msg.fatal" = "运行失败: {reason}"
-
-# punct.*：框架提供的「拼句子」标点集合，全角（中文）。
-# 插件/框架一律用 ${global:punct.xxx} 调用，key 不带 mlbot. 前缀；
-# 未列出的标点在 zh_CN 里查不到时会 fallback 到 en_US 的半角版本。
 "punct.exclamation_mark" = "！"
 "punct.quotation_mark_double" = "＂"
 "punct.apostrophe" = "＇"

@@ -4,7 +4,7 @@ members = ["."]
 
 [package]
 name = "mlbotctl"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2021"
 authors = ["mcmineleng"]
 description = "mlbot 控制命令行工具（通过万能 socket 发控制命令）"

@@ -1,19 +1,17 @@
 [info]
 id = "webui"
-name = "假 WebUI 插件"
+name = "WebUI 插件 (Wasm)"
 author = "mineleng"
-desc = "以根路由模式接管 / 及其全部子路径，任何请求都回 <h1>Hello MLBot!</h1>，用作占位 WebUI。"
+desc = "Wasm 占位插件：注册 /hello 指令并回一句；声明 http 根路由 '/'（由宿主经 wasi:http 分派），返回 <h1>Hello MLBot!</h1>。"
 
 [run]
-# 命令按平台分流（值是直接执行的命令，不是脚本、不套 shell）。
-# 安装脚本已把二进制安放到安装目录根，所以这里直接按名字找。
-command.start.sh  = "webui"     # Unix
-command.start.cmd = "webui.exe" # Windows
-# start/stop/restart/reload 同理；未写当前平台的分支则视为没有该命令。
-# 没有 stop 时发 plugins.exit 配置的信号（默认 SIGTERM）
+# Wasm 插件没有子进程启动命令：宿主直接 instantiate <插件目录>/plugin.wasm。
+# 旧子进程模型的 command.start / stop / restart / reload 已废弃。
+wasm = "plugin.wasm"
 
-[install]
-# 安装脚本相对包内根目录。框架解压后按当前平台执行对应脚本：
-# Unix 跑 sh、Windows 跑 cmd，由脚本负责把二进制与清单安放到安装目录根。
-sh  = "general/install.sh"
-cmd = "general/install.cmd"
+# 实验期：插件以最高权限运行（filesystem/sockets/env 全授予），
+# 安全只隔离插件缺陷（Trap 不传播到宿主），不做权限分级。
+[wasm]
+jit = true            # 实验期 JIT；将来切 AOT 放 plugin.cwasm
+fuel = false          # 实验期不限 fuel（epoch 打断用于 stop）
+memory_pages_max = 0  # 0 = 不额外限制

@@ -19,6 +19,7 @@ mod pluginsock;
 mod proto;
 mod server;
 mod storage;
+mod wasm;
 mod ws;
 
 use install_stream::{InstallLimits, InstallManager};

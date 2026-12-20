@@ -148,10 +148,10 @@ pub fn parse_path(v: Option<&Value>) -> Result<Vec<String>> {
 
 // ---------------------------------------------------------------- 入口
 
-struct Ops<'a> {
-    edit: Option<&'a Value>,
-    add: Option<&'a Value>,
-    remove: Option<&'a Value>,
+pub(crate) struct Ops<'a> {
+    pub(crate) edit: Option<&'a Value>,
+    pub(crate) add: Option<&'a Value>,
+    pub(crate) remove: Option<&'a Value>,
 }
 
 /// 统一入口：按后端 + 动作分派。self_id 为连接注册 id（未注册为 None）。
