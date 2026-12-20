@@ -1,7 +1,7 @@
 # 英文兜底语言源。当前语言缺 key 时，框架会惰性加载 en_US.mp 全套并缓存一小时。
 # 加载时同样自动加 "mlbot." 前缀，所以插件可用 ${global:mlbot.log.level.info} 引用。
 
-[en_US]
+[locale.en_US]
 "log.level.debug" = "Debug"
 "log.level.info" = "Info"
 "log.level.warn" = "Warning"

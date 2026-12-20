@@ -2,8 +2,9 @@
 //!
 //! 源（i18n/）：
 //!   - C.toml       -> [locale.C] / [locale.POSIX]  内置硬编码表（英文兜底，gettext C 语义）
+//!   - en_US.toml   -> [locale.en_US]               动态语言（完整英文），编码成 .locale
 //!   - zh_CN.toml   -> [locale.zh_CN]               动态语言，编码成 .locale
-//!   - alias.toml   -> [alias] en = "C"             别名，编码期展开成实体拷贝
+//!   - alias.toml   -> [alias] en = "en_US"         别名，编码期展开成实体拷贝
 //!
 //! domain 隔离：key 本身不带 domain，domain 在编码调用处指定。框架自己的翻译 domain = "mlbot"。
 //! 插件用自己的 plugin_id 当 domain，由插件/宿主在运行期另编 .locale（不在此 build.rs 范围）。
@@ -23,14 +24,15 @@ fn main() {
     let i18n_src = root.join("i18n");
 
     println!("cargo:rerun-if-changed={}", i18n_src.display());
-    for name in ["C.toml", "zh_CN.toml", "alias.toml"] {
+    for name in ["C.toml", "en_US.toml", "zh_CN.toml", "alias.toml"] {
         println!("cargo:rerun-if-changed={}", i18n_src.join(name).display());
     }
 
-    // 动态语言（zh_CN）+ 别名（en->C）编码到 i18n_outputs，domain = mlbot。
+    // 动态语言（en_US、zh_CN）+ 别名（en->en_US）编码到 i18n_outputs，domain = mlbot。
     // C/POSIX 不产 .locale（内置），但 encode 会顺带在 builtin 里返回它们的表。
     let sources = [
         i18n_src.join("C.toml"),
+        i18n_src.join("en_US.toml"),
         i18n_src.join("zh_CN.toml"),
         i18n_src.join("alias.toml"),
     ];
