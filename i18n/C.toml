@@ -109,5 +109,5 @@
 "punct.curly_brace.right" = "}"
 "punct.tilde" = "~"
 
-[locale.POSIX]
-# POSIX 与 C 同义，沿用 C 的文本（qx-locale 允许最多给一个内置，这里 POSIX 留空由库按 C 处理）
+# 注意：qx-locale 规定 C 与 POSIX 互斥，只能定义一个内置表。
+# POSIX 由库内部按 C 处理，无需在此显式声明 [locale.POSIX]（声明即报错）。
