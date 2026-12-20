@@ -1,0 +1,29 @@
+# mlbot daemon 构建
+# 由根 Makefile 调用：cargo make --env MLBOT_PROFILE=<profile> build
+# 产物放进本目录 outputs/main/mlbot-<arch>/（根 Makefile 会原样搬到根 outputs/）
+# mlbotctl 是平级的独立 crate ctl/，由根 Makefile 单独构建，这里不再拷贝它。
+# 脚本用 @shell（解释执行，不编译、不拉依赖）。
+
+# 注意：不要在此声明 [env] MLBOT_PROFILE，否则会盖掉父级 `cargo make --env MLBOT_PROFILE=...`
+# 传入的值；脚本用 ${MLBOT_PROFILE:-release} 缺省兜底即可。
+
+[tasks.build]
+description = "构建 daemon 并放入 outputs/main/mlbot-<arch>/"
+clear = true
+script_runner = "@shell"
+script = '''
+prof="${MLBOT_PROFILE:-release}"
+arch=$(rustc -vV | sed -n 's/^host: //p')
+[ -z "$arch" ] && arch=unknown
+echo "[mlbot] daemon build profile=$prof arch=$arch"
+if [ "$prof" = "release" ]; then
+  cargo build --release || exit 1
+else
+  cargo build || exit 1
+fi
+ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
+out="outputs/main/mlbot-$arch"
+rm -rf "$out"; mkdir -p "$out"
+cp "target/$prof/mlbot$ext" "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/mlbot$ext"
+echo "[mlbot] daemon 产物已放入 $out/"
+'''

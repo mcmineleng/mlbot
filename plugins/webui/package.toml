@@ -1,7 +1,9 @@
 # 插件打包描述（由插件 Makefile 拷到 outputs/，随插件产物一起盲搬到
-# outputs/plugins/webui/；根 `cargo make pkg` 会 cd 进该目录执行本文件的默认任务，
+# outputs/plugins/webui/；根 `cargo make pkg` 会 cd 进该目录执行本文件的 pack 任务，
 # 产出 package.zip，最后被搬成 outputs/package/webui.zip）
-[tasks.default]
+# 注意：任务名不能用 default——cargo-make 内置 default 别名（指向 dev-test-flow/含 cargo fmt）
+# 会覆盖同名的自定义任务，导致打包脚本不执行、反而跑 cargo fmt。
+[tasks.pack]
 description = "把当前目录（插件产物目录）压成 package.zip"
 script_runner = "@shell"
 script = '''

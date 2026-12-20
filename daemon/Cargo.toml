@@ -1,0 +1,64 @@
+[workspace]
+members = ["."]
+
+[package]
+name = "mlbot"
+version = "0.1.0"
+edition = "2021"
+authors = ["mcmineleng"]
+description = "聊天机器人，专注于指令处理，没有 AI 逻辑。一切皆 OneBot v11。"
+license = "MIT"
+readme = "README.md"
+
+[[bin]]
+name = "mlbot"
+path = "src/main.rs"
+
+# mlbotctl 已独立成平级 crate ctl/，不再由本 crate 构建。
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+# 就地改 config.toml：保留注释/键顺序/表结构，不用 toml 反序列化重排
+toml_edit = "0.22"
+axum = { version = "0.7", features = ["ws", "macros"] }
+tokio-tungstenite = "0.21"
+futures-util = "0.3"
+# 流式解包：把有界 AsyncRead 字节流桥接给阻塞 gzip/tar reader
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+anyhow = "1"
+thiserror = "1"
+chrono = { version = "0.4", default-features = true }
+base64 = "0.22"
+async-trait = "0.1"
+dashmap = "6"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+tower = { version = "0.4", features = ["util", "full"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 安装协议：二进制 WS 帧传归档；tar/tar.gz 纯流式解包，zip 流式落盘再解。
+flate2 = "1"
+tar = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+# i18n：运行时按需把 <语言>.mp 解码成 key -> 文本 的 map
+rmp-serde = "1"
+
+# OneBot v11 现成协议库（应用端反向 WS + Event/Action/Resp 类型），不手写协议
+# feature: websocket=正向/反向WS, app-obc=应用端OBC, http=HTTP通讯
+# 只用它的 OneBot v11 事件类型做校验/归一化，传输层自带（tokio-tungstenite），
+# 故不开 websocket/http feature。0.9 不存在，最新稳定为 0.7.4。
+
+# unix-only：FD 上建 UDS / 进程信号 / pre_exec 注入 PLUGIN_PID
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# build.rs 把项目根 i18n/*.toml 合并成一份 toml，再按语言编码成 MessagePack
+[build-dependencies]
+toml = "0.8"
+rmp-serde = "1"

@@ -1,0 +1,30 @@
+# webui 插件语言源（中文）。
+# 框架按插件 id 加命名空间：这里的 "password.xxx" -> "plugin.webui.password.xxx"，
+# 所以插件日志里写 "${password.xxx}" 即可；跨命名空间（框架标点等）要写 "${global:...}"。
+# 本文件只是可读源，运行时框架读的是同目录的 zh_CN.mp（MessagePack）。
+# 改完源请跑：python3 scripts/i18n_mp.py i18n i18n   （在 plugins/webui/ 下）
+
+[zh_CN]
+"password.no_set_text" = "未设置密码"
+"password.gen_password" = "已生成随机密码，请及时修改"
+"password.text" = "密码"
+
+# 运行期日志：插件只发带 ${key} 的 msg，框架按当前语言展开。
+# 需要拼动态值（路径、错误信息）时，插件把值直接接在占位符后面。
+"log.wait_timeout" = "等待响应超时："
+"log.kv_no_reply" = "未收到回包"
+"log.unknown_error" = "未知错误"
+"log.kv_get_failed" = "kv_get 失败："
+"log.write_username_failed" = "写入 username 失败："
+"log.bcrypt_failed" = "bcrypt 生成失败："
+"log.write_password_failed" = "写入 password 失败："
+"log.register_ok" = "注册回包："
+"log.register_failed" = "注册失败："
+"log.no_http_sock" = "未收到 http_sock，退出"
+"log.init_kv_failed" = "初始化 KV 凭据失败："
+"log.bind_prefix" = "绑定 "
+"log.bind_failed" = " 失败："
+"log.http_listen" = "HTTP 监听 "
+"log.accept_failed" = "accept 失败："
+"log.conn_error" = "连接处理异常："
+"log.http_ready_sent" = "已发送 http_ready"

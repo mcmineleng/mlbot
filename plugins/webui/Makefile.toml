@@ -32,6 +32,19 @@ if [ -d "general" ]; then
 else
   echo "[mlbot] 警告：未找到 general/ 目录，跳过 manifest 拷贝"
 fi
+# 插件语言包：把 i18n/*.toml 编码成框架运行时读的 <lang>.mp，放进 outputs/i18n/。
+# outputs/** 会被根 Makefile 原样搬到 outputs/plugins/webui/，安装脚本再拷进插件目录。
+if command -v python3 >/dev/null 2>&1; then
+  if ! python3 scripts/i18n_mp.py i18n outputs/i18n; then
+    echo "[mlbot] 警告：i18n mp 生成失败，回退到仓库内已有的 i18n/*.mp"
+    mkdir -p outputs/i18n
+    cp -f i18n/*.mp outputs/i18n/ 2>/dev/null || true
+  fi
+else
+  echo "[mlbot] 警告：没有 python3，使用仓库内已有的 i18n/*.mp"
+  mkdir -p outputs/i18n
+  cp -f i18n/*.mp outputs/i18n/ 2>/dev/null || true
+fi
 # 打包描述交给根 `cargo make pkg`：cd 进 outputs 执行 package.toml 默认任务生成 package.zip
 cp -f package.toml outputs/package.toml && echo "[mlbot] webui package.toml 已放入 outputs/"
 echo "[mlbot] webui 产物已放入 $out/"

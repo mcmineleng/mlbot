@@ -1,0 +1,19 @@
+[info]
+id = "webui"
+name = "假 WebUI 插件"
+author = "mineleng"
+desc = "以根路由模式接管 / 及其全部子路径，任何请求都回 <h1>Hello MLBot!</h1>，用作占位 WebUI。"
+
+[run]
+# 命令按平台分流（值是直接执行的命令，不是脚本、不套 shell）。
+# 安装脚本已把二进制安放到安装目录根，所以这里直接按名字找。
+command.start.sh  = "webui"     # Unix
+command.start.cmd = "webui.exe" # Windows
+# start/stop/restart/reload 同理；未写当前平台的分支则视为没有该命令。
+# 没有 stop 时发 plugins.exit 配置的信号（默认 SIGTERM）
+
+[install]
+# 安装脚本相对包内根目录。框架解压后按当前平台执行对应脚本：
+# Unix 跑 sh、Windows 跑 cmd，由脚本负责把二进制与清单安放到安装目录根。
+sh  = "general/install.sh"
+cmd = "general/install.cmd"

@@ -1,16 +1,18 @@
 # mlbot 根构建编排（cargo-make）
 # 约定：
-#   cargo make                       -> release 只构建主程序（等价于 cargo make build）
-#   cargo make build                 -> release 构建主程序
-#   cargo make build debug           -> debug 构建主程序
+#   cargo make                       -> release 构建 daemon + ctl（等价于 cargo make build）
+#   cargo make build                 -> release 构建 daemon + ctl
+#   cargo make build debug           -> debug 构建 daemon + ctl
 #   cargo make plugins               -> release 构建全部插件
 #   cargo make plugins debug         -> debug 构建全部插件
 #   cargo make plugins webui         -> release 只构建 webui
 #   cargo make plugins webui foo     -> release 构建 webui、foo
 #   cargo make plugins debug webui foo -> debug 构建 webui、foo
 #
-# 主程序/插件各自的子 Makefile.toml 负责把产物放进自己的 outputs/，
-# 根 Makefile 只负责把子 outputs 原样搬到根 outputs/，不看里面是什么。
+# 目录：daemon/（主程序 mlbot）与 ctl/（mlbotctl）是两个平级独立 crate。
+# daemon/插件各自的子 Makefile.toml 负责把产物放进自己的 outputs/，
+# 根 Makefile 把子 outputs 原样搬到根 outputs/，不看里面是什么；
+# ctl 没有子 Makefile.toml，由根 Makefile 直接 cargo build 再搬到 outputs/ctl/。
 # 脚本用 @shell（解释执行，不编译、不拉任何依赖）。
 
 [env]
@@ -18,17 +20,17 @@
 MLBOT_PROFILE = "release"
 
 [tasks.default]
-description = "默认：release 构建主程序"
+description = "默认：release 构建 daemon + ctl"
 run_task = "build"
 
-# ---- 主程序 ----
+# ---- daemon + ctl ----
 [tasks.build]
-description = "构建主程序（可跟 debug/release）"
+description = "构建 daemon 与 ctl（可跟 debug/release）"
 clear = true
 script_runner = "@shell"
 script = '''
 prof="${MLBOT_PROFILE:-release}"
-for tok in ${CARGO_MAKE_TASK_ARGS}; do
+for tok in $(printf '%s' "${CARGO_MAKE_TASK_ARGS}" | tr ';' ' '); do
   case "$tok" in
     debug) prof=debug ;;
     release) prof=release ;;
@@ -36,13 +38,23 @@ for tok in ${CARGO_MAKE_TASK_ARGS}; do
 done
 arch=$(rustc -vV | sed -n 's/^host: //p')
 [ -z "$arch" ] && arch=unknown
-echo "[mlbot] build main profile=$prof arch=$arch"
-( cd main && cargo make --env MLBOT_PROFILE="$prof" build ) || exit 1
-# 盲搬：main/outputs/** -> outputs/**（不关心里面是什么）
+echo "[mlbot] build daemon+ctl profile=$prof arch=$arch"
+( cd daemon && cargo make --env MLBOT_PROFILE="$prof" build ) || exit 1
+# 盲搬：daemon/outputs/** -> outputs/**（不关心里面是什么）
 rm -rf outputs/main
 mkdir -p outputs
-cp -r main/outputs/. outputs/ 2>/dev/null || true
-echo "[mlbot] 主程序产物已放入 outputs/"
+cp -r daemon/outputs/. outputs/ 2>/dev/null || true
+# ctl 是平级独立 crate：直接 cargo build，产物放进 outputs/ctl/mlbot-<arch>/
+ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
+if [ "$prof" = "release" ]; then
+  ( cd ctl && cargo build --release ) || exit 1
+else
+  ( cd ctl && cargo build ) || exit 1
+fi
+cout="outputs/ctl/mlbot-$arch"
+rm -rf "$cout"; mkdir -p "$cout"
+cp "ctl/target/$prof/mlbotctl$ext" "$cout/" 2>/dev/null || echo "[mlbot] 警告：未找到 ctl 产物 ctl/target/$prof/mlbotctl$ext"
+echo "[mlbot] daemon/ctl 产物已放入 outputs/"
 '''
 
 # ---- 插件 ----
@@ -52,7 +64,7 @@ script_runner = "@shell"
 script = '''
 prof="${MLBOT_PROFILE:-release}"
 plugins=""
-for tok in ${CARGO_MAKE_TASK_ARGS}; do
+for tok in $(printf '%s' "${CARGO_MAKE_TASK_ARGS}" | tr ';' ' '); do
   case "$tok" in
     debug) prof=debug ;;
     release) prof=release ;;
@@ -89,14 +101,14 @@ echo "[mlbot] 插件产物已放入 outputs/plugins/"
 # cargo make pkg webui                -> release 只打包 webui
 # cargo make pkg debug webui foo      -> debug 打包指定插件
 # 流程：先跑 plugins（同 profile）-> 检查 outputs/plugins/<id>/package.toml
-#       -> cd 进该目录执行其默认任务 -> 产出 package.zip -> 搬到 outputs/package/<id>.zip
+#       -> cd 进该目录执行 package.toml 的 pack 任务 -> 产出 package.zip -> 搬到 outputs/package/<id>.zip
 [tasks.pkg]
 description = "打包插件：可跟 debug/release，随后可跟若干插件名；缺省打包全部"
 script_runner = "@shell"
 script = '''
 prof="${MLBOT_PROFILE:-release}"
 plugins=""
-for tok in ${CARGO_MAKE_TASK_ARGS}; do
+for tok in $(printf '%s' "${CARGO_MAKE_TASK_ARGS}" | tr ';' ' '); do
   case "$tok" in
     debug) prof=debug ;;
     release) prof=release ;;
@@ -124,7 +136,7 @@ for name in $plugins; do
     continue
   fi
   rm -f "$pdir/package.zip"
-  ( cd "$pdir" && cargo make --makefile package.toml ) || exit 1
+  ( cd "$pdir" && cargo make --makefile package.toml pack ) || exit 1
   [ -f "$pdir/package.zip" ] || { echo "[mlbot] $name：package.toml 执行完未生成 package.zip"; exit 1; }
   cp -f "$pdir/package.zip" "outputs/package/$name.zip"
   echo "[mlbot] 已打包 outputs/package/$name.zip"

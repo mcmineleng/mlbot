@@ -11,7 +11,13 @@ path = "src/main.rs"
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 base64 = "0.22"
+# 首次启动生成随机密码（UUID v4），并把它 bcrypt 后存进 KV；Basic Auth 只验 hash
+uuid = { version = "1", features = ["v4"] }
+bcrypt = "0.15"
 axum = { version = "0.7", features = ["ws"] }
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1"] }
 tower = "0.5"
+tokio-tungstenite = "0.21"
+futures-util = "0.3"
+rmp-serde = "1.3"

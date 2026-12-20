@@ -1,0 +1,29 @@
+# mlbotctl 独立 crate：与 daemon 平级，只依赖自己用到的库。
+[workspace]
+members = ["."]
+
+[package]
+name = "mlbotctl"
+version = "0.1.0"
+edition = "2021"
+authors = ["mcmineleng"]
+description = "mlbot 控制命令行工具（通过万能 socket 发控制命令）"
+license = "MIT"
+
+[[bin]]
+name = "mlbotctl"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.21"
+futures-util = "0.3"
+serde_json = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+sha2 = "0.10"
+hex = "0.4"
+# 安装归档大小估算：tar.gz 用 gzip 流式读，zip 只读 entry 元数据
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -1,0 +1,29 @@
+# webui plugin language source (English fallback).
+# Runtime reads en_US.mp in this directory; regenerate after editing:
+#   python3 scripts/i18n_mp.py i18n i18n   (from plugins/webui/)
+
+[en_US]
+"password.no_set_text" = "No password set"
+"password.gen_password" = "A random password has been generated, please change it in time"
+"password.text" = "Password"
+
+# Runtime log messages: the plugin sends msg with ${key} placeholders and the
+# framework expands them in the current language. Dynamic values are appended
+# after the placeholder by the plugin.
+"log.wait_timeout" = "Timed out waiting for response: "
+"log.kv_no_reply" = "no reply received"
+"log.unknown_error" = "unknown error"
+"log.kv_get_failed" = "kv_get failed: "
+"log.write_username_failed" = "Failed to write username: "
+"log.bcrypt_failed" = "bcrypt generation failed: "
+"log.write_password_failed" = "Failed to write password: "
+"log.register_ok" = "register response: "
+"log.register_failed" = "Registration failed: "
+"log.no_http_sock" = "No http_sock received, exiting"
+"log.init_kv_failed" = "Failed to initialize KV credentials: "
+"log.bind_prefix" = "Failed to bind "
+"log.bind_failed" = ": "
+"log.http_listen" = "HTTP listening "
+"log.accept_failed" = "accept failed: "
+"log.conn_error" = "Connection handler error: "
+"log.http_ready_sent" = "http_ready sent"
