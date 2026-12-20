@@ -15,7 +15,8 @@ use crate::wasm::engine::{self, ModuleCache, WasmPlugin};
 use crate::wasm::host::{self, PluginMailbox};
 use crate::wasm::registry::{self, ctl_channel, CtlMsg, CtlTx};
 use crate::wasm::router::Router;
-use crate::wasm::services::{RealServices, SharedServices};
+use crate::wasm::services::RealServices;
+use crate::wasm::host::SharedServices;
 use crate::wasm::uds_tunnels::UdsTunnels;
 use crate::wasm::store_query;
 
@@ -123,6 +124,7 @@ impl PluginManager {
         let (ctl_tx, ctl_rx) = ctl_channel();
 
         let wasi_ctx = host::build_wasi_ctx(&plugin_dir, &name)?;
+        let shared_ctl_rx = host::SharedCtlRx(std::sync::Arc::new(std::sync::Mutex::new(ctl_rx)));
         let mut plugin = WasmPlugin::instantiate_with_services(
             &module,
             &name,
@@ -131,7 +133,7 @@ impl PluginManager {
             self.router.clone(),
             self.uds.clone(),
             mailbox,
-            ctl_rx,
+            shared_ctl_rx,
         )?;
         // 线程启动前先设好插件自己的 i18n domain（见 engine.rs 注释约定）
         plugin.host_state_mut().plugin_domain = name.clone();
@@ -290,14 +292,13 @@ pub fn recent_logs_ref() -> &'static Mutex<VecDeque<serde_json::Value>> {
 /// JoinHandle 超时等待：std 的 JoinHandle 无超时 join，轮询 is_finished + 短睡兜底。
 /// 完成返回 Some(结果)，超时返回 None。
 trait JoinTimeout<T> {
-    fn join_timeout(self, timeout: Duration) -> Result<std::thread::Result<T>, Box<dyn std::error::Error + Send + Sync>>;
+    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>>;
 }
 
 impl<T> JoinTimeout<T> for std::thread::JoinHandle<T> {
-    fn join_timeout(self, timeout: Duration) -> Result<std::thread::Result<T>, Box<dyn std::error::Error + Send + Sync>> {
+    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>> {
         let deadline = std::time::Instant::now() + timeout;
         let mut h = Some(self);
-        let mut err = None;
         loop {
             let handle = h.as_ref().unwrap();
             if handle.is_finished() {

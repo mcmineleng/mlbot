@@ -103,7 +103,7 @@ pub struct HostState {
 }
 
 impl HostState {
-    pub fn wasi_mut(&mut self) -> &mut wasmtime_wasi::WasiCtx {
+    pub fn wasi_mut(&mut self) -> &mut wasmtime_wasi::preview1::WasiP1Ctx {
         &mut self.wasi
     }
 }
@@ -118,7 +118,7 @@ impl HostState {
     #[allow(clippy::too_many_arguments)]
     pub fn with_services(
         name: &str,
-        wasi: wasmtime_wasi::WasiCtx,
+        wasi: wasmtime_wasi::preview1::WasiP1Ctx,
         services: Arc<dyn HostServices>,
         router: crate::wasm::Router,
         uds: crate::wasm::UdsTunnels,

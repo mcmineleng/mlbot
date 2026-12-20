@@ -141,7 +141,7 @@ impl WasmPlugin {
     pub fn instantiate_with_services(
         module: &Module,
         name: &str,
-        wasi: wasmtime_wasi::WasiCtx,
+        wasi: wasmtime_wasi::preview1::WasiP1Ctx,
         services: super::host::SharedServices,
         router: crate::wasm::Router,
         uds: crate::wasm::UdsTunnels,
@@ -154,7 +154,7 @@ impl WasmPlugin {
 
     /// 调 plugin_main（阻塞主逻辑）。返回值/Trap 由调用方处理。
     pub fn call_main(&mut self, cmdline: &str) -> Result<i32> {
-        let Some(f) = self.main_fn else {
+        let Some(ref f) = self.main_fn else {
             return Ok(0); // 没导出 main 视为空插件，正常
         };
         // SDK: plugin_main(ptr,len)->i32；cmdline 为空时直接传 0/0
@@ -171,7 +171,7 @@ impl WasmPlugin {
     /// 调 plugin_stop：插件应置停止标志，使 main 尽快返回。
     pub fn call_stop(&mut self) -> Result<()> {
         match self.stop_fn {
-            Some(f) => f.call(&mut self.store, ()).context("plugin_stop 调用失败"),
+            Some(ref f) => f.call(&mut self.store, ()).context("plugin_stop 调用失败"),
             None => Ok(()),
         }
     }
@@ -179,7 +179,7 @@ impl WasmPlugin {
     /// 调 plugin_reload：插件自定义重载（配置等），不碰代码。
     pub fn call_reload(&mut self) -> Result<i32> {
         match self.reload_fn {
-            Some(f) => f.call(&mut self.store, ()).context("plugin_reload 调用失败"),
+            Some(ref f) => f.call(&mut self.store, ()).context("plugin_reload 调用失败"),
             None => Ok(0),
         }
     }

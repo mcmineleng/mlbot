@@ -66,10 +66,10 @@ fn resolve(base_dir: &Path, p: &str) -> PathBuf {
     if pb.is_absolute() { pb } else { base_dir.join(pb) }
 }
 
-pub static LOG_RING: std::sync::OnceLock<tokio::sync::Mutex<std::collections::VecDeque<serde_json::Value>>> = std::sync::OnceLock::new();
+pub static LOG_RING: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>> = std::sync::OnceLock::new();
 const LOG_MEM_LIMIT: usize = 2000;
-pub fn recent_logs() -> &'static tokio::sync::Mutex<std::collections::VecDeque<serde_json::Value>> {
-    LOG_RING.get_or_init(|| tokio::sync::Mutex::new(std::collections::VecDeque::with_capacity(LOG_MEM_LIMIT)))
+pub fn recent_logs() -> &'static std::sync::Mutex<std::collections::VecDeque<serde_json::Value>> {
+    LOG_RING.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::with_capacity(LOG_MEM_LIMIT)))
 }
 pub fn push_framework_log(base_dir: &std::path::Path, entry: serde_json::Value) {
     let _ = append_log(base_dir, &entry);
@@ -250,7 +250,7 @@ pub fn query_log(base_dir: &Path, cond: &QueryCond) -> anyhow::Result<String> {
     if out.len() < cond.limit.unwrap_or(usize::MAX) {
         let re = cond.regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
         {
-            let mut guard = recent_logs().lock().await;
+            let mut guard = recent_logs().lock().unwrap();
             for e in guard.iter().rev() {
                 if match_cond(e, cond, &re) { out.push(e.clone()); if out.len() >= cond.limit.unwrap_or(usize::MAX) { break; } }
             }
