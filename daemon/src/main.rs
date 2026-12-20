@@ -302,7 +302,8 @@ impl ListenerSet {
 
 async fn run(flags: Flags) -> anyhow::Result<()> {
     let cfg = if let Some(config_file) = flags.config_file {
-        { let _ = &config_file; config::Config::load()?
+        let _ = &config_file;
+        config::Config::load()?
     } else {
         config::Config::load()?
     };
