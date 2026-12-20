@@ -149,7 +149,7 @@ pub fn plugin_exec(name: &str, wasm_path: &str) -> i32 {
 pub fn spawn(prog: &str, args_json: &str, env_json: &str, cwd: &str) -> i64 {
     unsafe {
         with_str(prog, |pp, pl| with_str(args_json, |ap, al| with_str(env_json, |ep, el| with_str(cwd, |cp, cl|
-            spawn(pp, pl, ap, al, ep, el, cp, cl))))
+            spawn(pp, pl, ap, al, ep, el, cp, cl)))))
     }
 }
 
