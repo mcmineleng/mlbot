@@ -22,29 +22,48 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 // ==================== 宿主导入（插件 → 宿主） ====================
+//
+// 注意：extern 声明放在私有 `raw` 模块里，避免与下面的高层封装同名
+// （register / message_send / kv_get ...）造成 E0428 重复定义冲突。
 
-#[link(wasm_import_module = "mlbot")]
-unsafe extern "C" {
-    fn register(decl_ptr: i64, decl_len: i32) -> i32;
-    fn message_send(ptr: i64, len: i32) -> i64;
-    fn config_get(sp: i64, sl: i32, kp: i64, kl: i32) -> i64;
-    fn kv_get(sp: i64, sl: i32, kp: i64, kl: i32) -> i64;
-    fn kv_set(sp: i64, sl: i32, kp: i64, kl: i32, vp: i64, vl: i32) -> i32;
-    fn kv_del(sp: i64, sl: i32, kp: i64, kl: i32) -> i32;
-    fn kv_list(sp: i64, sl: i32, pp: i64, pl: i32) -> i64;
-    fn log(lp: i64, ll: i32, mp: i64, ml: i32);
-    fn bus_send(tp: i64, tl: i32, jp: i64, jl: i32) -> i32;
-    fn query_log(ptr: i64, len: i32) -> i64;
-    fn query_message(ptr: i64, len: i32) -> i64;
-    fn plugin_exec(np: i64, nl: i32, wp: i64, wl: i32) -> i32;
-    fn exec_self(pp: i64, pl: i32, ap: i64, al: i32) -> i32;
-    fn spawn(pp: i64, pl: i32, ap: i64, al: i32, ep: i64, el: i32, cp: i64, cl: i32) -> i64;
-    fn wait(pid: i64) -> i32;
-    fn kill(pid: i64, sig: i32) -> i32;
-    fn ctrl_start(np: i64, nl: i32) -> i32;
-    fn ctrl_stop(np: i64, nl: i32) -> i32;
-    fn ctrl_reload(np: i64, nl: i32) -> i32;
-    fn ctrl_restart(np: i64, nl: i32) -> i32;
+mod raw {
+    #[link(wasm_import_module = "mlbot")]
+    unsafe extern "C" {
+        pub(super) fn register(decl_ptr: i64, decl_len: i32) -> i32;
+        pub(super) fn message_send(ptr: i64, len: i32) -> i64;
+        pub(super) fn config_get(sp: i64, sl: i32, kp: i64, kl: i32) -> i64;
+        pub(super) fn kv_get(sp: i64, sl: i32, kp: i64, kl: i32) -> i64;
+        pub(super) fn kv_set(sp: i64, sl: i32, kp: i64, kl: i32, vp: i64, vl: i32) -> i32;
+        pub(super) fn kv_del(sp: i64, sl: i32, kp: i64, kl: i32) -> i32;
+        pub(super) fn kv_list(sp: i64, sl: i32, pp: i64, pl: i32) -> i64;
+        pub(super) fn log(lp: i64, ll: i32, mp: i64, ml: i32);
+        pub(super) fn bus_send(tp: i64, tl: i32, jp: i64, jl: i32) -> i32;
+        pub(super) fn query_log(ptr: i64, len: i32) -> i64;
+        pub(super) fn query_message(ptr: i64, len: i32) -> i64;
+        pub(super) fn plugin_exec(np: i64, nl: i32, wp: i64, wl: i32) -> i32;
+        pub(super) fn exec_self(pp: i64, pl: i32, ap: i64, al: i32) -> i32;
+        pub(super) fn spawn(
+            pp: i64, pl: i32, ap: i64, al: i32, ep: i64, el: i32, cp: i64, cl: i32,
+        ) -> i64;
+        pub(super) fn wait(pid: i64) -> i32;
+        pub(super) fn kill(pid: i64, sig: i32) -> i32;
+        pub(super) fn ctrl_start(np: i64, nl: i32) -> i32;
+        pub(super) fn ctrl_stop(np: i64, nl: i32) -> i32;
+        pub(super) fn ctrl_reload(np: i64, nl: i32) -> i32;
+        pub(super) fn ctrl_restart(np: i64, nl: i32) -> i32;
+        // UDS 隧道
+        pub(super) fn uds_open(p: i64, l: i32) -> i64;
+        pub(super) fn uds_send(h: i64, p: i64, l: i32) -> i32;
+        pub(super) fn uds_recv(h: i64, p: i64, l: i32) -> i32;
+        pub(super) fn uds_close(h: i64) -> i32;
+        // 返回值 / 事件轮询 / 控制面
+        pub(super) fn ret_len() -> i32;
+        pub(super) fn ret_read(ptr: i64, len: i32) -> i32;
+        pub(super) fn poll_event() -> i32;
+        pub(super) fn poll_bus() -> i32;
+        pub(super) fn ctl_poll() -> i32;
+        pub(super) fn stop_requested() -> i32;
+    }
 }
 
 // ==================== 字符串跨边界辅助 ====================
@@ -68,7 +87,7 @@ fn with_str<T>(s: &str, f: impl FnOnce(i64, i32) -> T) -> T {
 
 /// 声明式订阅（指令 / 消息 / 日志 / 路由）。传 JSON 字符串或 RegisterDecl。
 pub fn register_json(decl_json: &str) -> i32 {
-    unsafe { with_str(decl_json, |p, l| register(p, l)) }
+    unsafe { with_str(decl_json, |p, l| raw::register(p, l)) }
 }
 
 pub fn register(decl: &RegisterDecl) -> i32 {
@@ -79,7 +98,7 @@ pub fn register(decl: &RegisterDecl) -> i32 {
 /// 发送消息。message 为**小写组件**的 JSON 数组，umo 为目标会话。返回 msg_id（宿主支持时）。
 pub fn message_send(umo: &str, message_json: &str) -> Option<String> {
     let req = format!(r#"{{"umo":{},"message":{}}}"#, json_str(umo), message_json);
-    let r = unsafe { with_str(&req, |p, l| message_send(p, l)) };
+    let r = unsafe { with_str(&req, |p, l| raw::message_send(p, l)) };
     let s = unsafe { read_ret(r) };
     if s.is_empty() { None } else { Some(s) }
 }
@@ -92,74 +111,74 @@ pub fn send_text(umo: &str, text: &str) {
 
 pub fn config_get(scope: &str, key: &str) -> String {
     unsafe {
-        let r = with_str(scope, |sp, sl| with_str(key, |kp, kl| config_get(sp, sl, kp, kl)));
+        let r = with_str(scope, |sp, sl| with_str(key, |kp, kl| raw::config_get(sp, sl, kp, kl)));
         read_ret(r)
     }
 }
 
 pub fn kv_get(scope: &str, key: &str) -> String {
     unsafe {
-        let r = with_str(scope, |sp, sl| with_str(key, |kp, kl| kv_get(sp, sl, kp, kl)));
+        let r = with_str(scope, |sp, sl| with_str(key, |kp, kl| raw::kv_get(sp, sl, kp, kl)));
         read_ret(r)
     }
 }
 
 pub fn kv_set(scope: &str, key: &str, val: &str) -> i32 {
-    unsafe { with_str(scope, |sp, sl| with_str(key, |kp, kl| with_str(val, |vp, vl| kv_set(sp, sl, kp, kl, vp, vl))) )}
+    unsafe { with_str(scope, |sp, sl| with_str(key, |kp, kl| with_str(val, |vp, vl| raw::kv_set(sp, sl, kp, kl, vp, vl))) )}
 }
 
 pub fn kv_del(scope: &str, key: &str) -> i32 {
-    unsafe { with_str(scope, |sp, sl| with_str(key, |kp, kl| kv_del(sp, sl, kp, kl))) }
+    unsafe { with_str(scope, |sp, sl| with_str(key, |kp, kl| raw::kv_del(sp, sl, kp, kl))) }
 }
 
 pub fn kv_list(scope: &str, prefix: &str) -> String {
     unsafe {
-        let r = with_str(scope, |sp, sl| with_str(prefix, |pp, pl| kv_list(sp, sl, pp, pl)));
+        let r = with_str(scope, |sp, sl| with_str(prefix, |pp, pl| raw::kv_list(sp, sl, pp, pl)));
         read_ret(r)
     }
 }
 
 pub fn log(level: &str, msg: &str) {
-    unsafe { with_str(level, |lp, ll| with_str(msg, |mp, ml| log(lp, ll, mp, ml))) }
+    unsafe { with_str(level, |lp, ll| with_str(msg, |mp, ml| raw::log(lp, ll, mp, ml))) }
 }
 
 pub fn bus_send(target: &str, json: &str) -> i32 {
-    unsafe { with_str(target, |tp, tl| with_str(json, |jp, jl| bus_send(tp, tl, jp, jl))) }
+    unsafe { with_str(target, |tp, tl| with_str(json, |jp, jl| raw::bus_send(tp, tl, jp, jl))) }
 }
 
 pub fn query_log(cond_json: &str) -> String {
-    unsafe { let r = with_str(cond_json, |p, l| query_log(p, l)); read_ret(r) }
+    unsafe { let r = with_str(cond_json, |p, l| raw::query_log(p, l)); read_ret(r) }
 }
 
 pub fn query_message(cond_json: &str) -> String {
-    unsafe { let r = with_str(cond_json, |p, l| query_message(p, l)); read_ret(r) }
+    unsafe { let r = with_str(cond_json, |p, l| raw::query_message(p, l)); read_ret(r) }
 }
 
 /// ⚠️ 危险：替换 mlbot 自身代码（宿主 exec）。仅在明确知道后果时调用。
 pub fn exec_self(path: &str, args_json: &str) -> i32 {
-    unsafe { with_str(path, |pp, pl| with_str(args_json, |ap, al| exec_self(pp, pl, ap, al))) }
+    unsafe { with_str(path, |pp, pl| with_str(args_json, |ap, al| raw::exec_self(pp, pl, ap, al))) }
 }
 
 /// ⚠️ 危险：替换本插件代码为另一个 wasm（宿主语义）。
 pub fn plugin_exec(name: &str, wasm_path: &str) -> i32 {
-    unsafe { with_str(name, |np, nl| with_str(wasm_path, |wp, wl| plugin_exec(np, nl, wp, wl))) }
+    unsafe { with_str(name, |np, nl| with_str(wasm_path, |wp, wl| raw::plugin_exec(np, nl, wp, wl))) }
 }
 
 /// 生成子进程（真 PID）。env/cwd 传 JSON（{} / "" 表示不设）。返回 pid，<0 为失败。
 pub fn spawn(prog: &str, args_json: &str, env_json: &str, cwd: &str) -> i64 {
     unsafe {
         with_str(prog, |pp, pl| with_str(args_json, |ap, al| with_str(env_json, |ep, el| with_str(cwd, |cp, cl|
-            spawn(pp, pl, ap, al, ep, el, cp, cl)))))
+            raw::spawn(pp, pl, ap, al, ep, el, cp, cl))))))
     }
 }
 
-pub fn wait(pid: i64) -> i32 { unsafe { wait(pid) } }
-pub fn kill(pid: i64, sig: i32) -> i32 { unsafe { kill(pid, sig) } }
+pub fn wait(pid: i64) -> i32 { unsafe { raw::wait(pid) } }
+pub fn kill(pid: i64, sig: i32) -> i32 { unsafe { raw::kill(pid, sig) } }
 
-pub fn ctrl_start(name: &str) -> i32 { unsafe { with_str(name, |p, l| ctrl_start(p, l)) } }
-pub fn ctrl_stop(name: &str) -> i32 { unsafe { with_str(name, |p, l| ctrl_stop(p, l)) } }
-pub fn ctrl_reload(name: &str) -> i32 { unsafe { with_str(name, |p, l| ctrl_reload(p, l)) } }
-pub fn ctrl_restart(name: &str) -> i32 { unsafe { with_str(name, |p, l| ctrl_restart(p, l)) } }
+pub fn ctrl_start(name: &str) -> i32 { unsafe { with_str(name, |p, l| raw::ctrl_start(p, l)) } }
+pub fn ctrl_stop(name: &str) -> i32 { unsafe { with_str(name, |p, l| raw::ctrl_stop(p, l)) } }
+pub fn ctrl_reload(name: &str) -> i32 { unsafe { with_str(name, |p, l| raw::ctrl_reload(p, l)) } }
+pub fn ctrl_restart(name: &str) -> i32 { unsafe { with_str(name, |p, l| raw::ctrl_restart(p, l)) } }
 
 fn json_str(s: &str) -> String { serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()) }
 
@@ -304,16 +323,14 @@ macro_rules! plugin_bus_handler {
 }
 
 // ==================== UDS 隧道（宿主持真连接，Wasm 侧拿 handle） ====================
-unsafe extern "C" {
-    fn uds_open(p: i64, l: i32) -> i64;
-    fn uds_send(h: i64, p: i64, l: i32) -> i32;
-    fn uds_recv(h: i64, p: i64, l: i32) -> i32;
-    fn uds_close(h: i64) -> i32;
-}
-pub fn uds_open(path: &str) -> i64 { unsafe { uds_open(str_ptr(path), path.len() as i32) } }
-pub fn uds_send(h: i64, b: &[u8]) -> i32 { unsafe { uds_send(h, b.as_ptr() as i64, b.len() as i32) } }
-pub fn uds_recv(h: i64, buf: &mut [u8]) -> i32 { unsafe { uds_recv(h, buf.as_ptr() as i64, buf.len() as i32) } }
-pub fn uds_close(h: i64) -> i32 { unsafe { uds_close(h) } }
+// extern 声明已并入上方 `mod raw`。
+
+fn str_ptr(s: &str) -> i64 { s.as_ptr() as i64 }
+
+pub fn uds_open(path: &str) -> i64 { unsafe { raw::uds_open(str_ptr(path), path.len() as i32) } }
+pub fn uds_send(h: i64, b: &[u8]) -> i32 { unsafe { raw::uds_send(h, b.as_ptr() as i64, b.len() as i32) } }
+pub fn uds_recv(h: i64, buf: &mut [u8]) -> i32 { unsafe { raw::uds_recv(h, buf.as_mut_ptr() as i64, buf.len() as i32) } }
+pub fn uds_close(h: i64) -> i32 { unsafe { raw::uds_close(h) } }
 
 
 // ==================== 返回值 / 事件轮询 / 控制面 ====================
@@ -321,21 +338,21 @@ pub fn uds_close(h: i64) -> i32 { unsafe { uds_close(h) } }
 /// 取上一次宿主调用写入的返回串配置（config_get/kv_get/query_* 等）。
 pub fn take_ret_string() -> Option<String> {
     unsafe {
-        let n = ret_len();
+        let n = raw::ret_len();
         if n <= 0 { return None; }
         let mut v = vec![0u8; n as usize];
-        let r = ret_read(v.as_mut_ptr() as i64, n as i32);
+        let r = raw::ret_read(v.as_mut_ptr() as i64, n as i32);
         if r < 0 { return None; }
         String::from_utf8(v).ok()
     }
 }
 
 pub fn poll_event_json() -> Option<String> {
-    unsafe { let n = poll_event(); if n <= 0 { None } else { take_ret_string() } }
+    unsafe { let n = raw::poll_event(); if n <= 0 { None } else { take_ret_string() } }
 }
 
-pub fn ctl_flags() -> i32 { unsafe { ctl_poll() } }
-pub fn stopping() -> bool { unsafe { stop_requested() } != 0 }
+pub fn ctl_flags() -> i32 { unsafe { raw::ctl_poll() } }
+pub fn stopping() -> bool { unsafe { raw::stop_requested() } != 0 }
 pub fn poll_bus_json() -> Option<String> {
-    unsafe { let n = poll_bus(); if n <= 0 { None } else { take_ret_string() } }
+    unsafe { let n = raw::poll_bus(); if n <= 0 { None } else { take_ret_string() } }
 }
