@@ -106,7 +106,7 @@ pub fn message_send(umo: &str, message_json: &str) -> Option<String> {
 /// 快捷：发纯文本。
 pub fn send_text(umo: &str, text: &str) {
     let t = serde_json::to_string(text).unwrap_or_default();
-    let _ = message_send(umo, &format!(r#"[{{"type":"plain","text":{t}}]"#));
+    let _ = message_send(umo, &format!(r#"[{{"type":"plain","text":{t}}}]"#));
 }
 
 pub fn config_get(scope: &str, key: &str) -> String {
@@ -352,7 +352,7 @@ pub fn poll_event_json() -> Option<String> {
 }
 
 pub fn ctl_flags() -> i32 { unsafe { raw::ctl_poll() } }
-pub fn stopping() -> bool { unsafe { raw::stop_requested() } != 0 }
+pub fn stopping() -> bool { unsafe { raw::stop_requested() != 0 } }
 pub fn poll_bus_json() -> Option<String> {
     unsafe { let n = raw::poll_bus(); if n <= 0 { None } else { take_ret_string() } }
 }
