@@ -21,4 +21,8 @@ impl UdsTunnels {
     pub fn open(&self, _path: &str) -> u64 {
         self.next.fetch_add(1, Ordering::SeqCst)
     }
+
+    /// 回收句柄。真正的 UnixStream 由 host.rs 的 uds_streams() 表移除，
+    /// 这里仅保留对称的生命周期钩子（未来若需在隧道层做清理可在此扩展）。
+    pub fn close(&self, _h: u64) {}
 }

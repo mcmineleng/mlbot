@@ -122,7 +122,7 @@ impl PluginManager {
         registry::register_mailbox(&entry.id, mailbox.clone());
         let (ctl_tx, ctl_rx) = ctl_channel();
 
-        let wasi_ctx = host::build_wasi_ctx(&plugin_dir, manifest.as_ref())?;
+        let wasi_ctx = host::build_wasi_ctx(&plugin_dir, &name)?;
         let mut plugin = WasmPlugin::instantiate_with_services(
             &module,
             &name,
@@ -151,7 +151,7 @@ impl PluginManager {
                     Err(e) => {
                         log::emit(log::Ev::PluginStartFailed {
                             id: pname.clone(),
-                            reason: format!("plugin_main 退出异常: {e}"),
+                            reason: format!("stop: plugin_main 退出異常: {e}"),
                         });
                         -1
                     }
@@ -268,7 +268,7 @@ impl PluginManager {
 
     /// 记录框架日志到环形缓冲（供插件 query_log scope=framework 查询）
     pub fn push_framework_log(&self, entry: serde_json::Value) {
-        store_query::push_framework_log(entry);
+        store_query::push_framework_log(&self.base_dir, entry);
     }
 
     pub async fn list_running(&self) -> Vec<String> {
@@ -283,20 +283,21 @@ impl PluginManager {
 }
 
 /// 框架日志环形缓冲访问（供 store_query 查询用）。
-pub fn recent_logs() -> Option<&'static Mutex<VecDeque<serde_json::Value>>> {
-    Some(store_query::recent_logs())
+pub fn recent_logs_ref() -> &'static Mutex<VecDeque<serde_json::Value>> {
+    store_query::recent_logs()
 }
 
 /// JoinHandle 超时等待：std 的 JoinHandle 无超时 join，轮询 is_finished + 短睡兜底。
 /// 完成返回 Some(结果)，超时返回 None。
 trait JoinTimeout<T> {
-    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>>;
+    fn join_timeout(self, timeout: Duration) -> Result<std::thread::Result<T>, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 impl<T> JoinTimeout<T> for std::thread::JoinHandle<T> {
-    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>> {
+    fn join_timeout(self, timeout: Duration) -> Result<std::thread::Result<T>, Box<dyn std::error::Error + Send + Sync>> {
         let deadline = std::time::Instant::now() + timeout;
         let mut h = Some(self);
+        let mut err = None;
         loop {
             let handle = h.as_ref().unwrap();
             if handle.is_finished() {

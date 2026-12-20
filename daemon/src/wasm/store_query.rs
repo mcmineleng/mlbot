@@ -71,8 +71,8 @@ const LOG_MEM_LIMIT: usize = 2000;
 pub fn recent_logs() -> &'static tokio::sync::Mutex<std::collections::VecDeque<serde_json::Value>> {
     LOG_RING.get_or_init(|| tokio::sync::Mutex::new(std::collections::VecDeque::with_capacity(LOG_MEM_LIMIT)))
 }
-pub fn push_framework_log(entry: serde_json::Value) {
-    let _ = append_log(&entry);
+pub fn push_framework_log(base_dir: &std::path::Path, entry: serde_json::Value) {
+    let _ = append_log(base_dir, &entry);
     let ring = recent_logs();
     if let Ok(mut g) = ring.try_lock() {
         if g.len() >= LOG_MEM_LIMIT { g.pop_front(); }
@@ -249,8 +249,9 @@ pub fn query_log(base_dir: &Path, cond: &QueryCond) -> anyhow::Result<String> {
     // 内存：框架 log 环（plugin.rs 维护，{level,target,timestamp,message,...}）
     if out.len() < cond.limit.unwrap_or(usize::MAX) {
         let re = cond.regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
-        if let Some(ring) = recent_logs() {
-            for e in ring.lock().unwrap().iter().rev() {
+        {
+            let mut guard = recent_logs().lock().await;
+            for e in guard.iter().rev() {
                 if match_cond(e, cond, &re) { out.push(e.clone()); if out.len() >= cond.limit.unwrap_or(usize::MAX) { break; } }
             }
         }

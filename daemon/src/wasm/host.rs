@@ -83,7 +83,7 @@ impl PluginMailbox {
 /// 每个插件实例的宿主可变状态（放进 Store<HostState>）。
 pub struct HostState {
     pub plugin_name: String,
-    pub wasi: wasmtime_wasi::WasiCtx,
+    pub wasi: wasmtime_wasi::preview1::WasiP1Ctx,
     /// 本插件声明的订阅（register 后填充）
     pub decl: abi::RegisterDecl,
     /// 子进程表：插件 spawn 出的真 PID -> 句柄（宿主兜底回收）
@@ -189,14 +189,14 @@ pub trait HostServices: Send + Sync {
 
 /// 构建 WASI 上下文：**全权限授予**（实验期跳过权限模型）。
 /// 文件/网络/env/时钟/随机全部放行；TCP/UDP 原生可用（wasi:sockets）。
-pub fn build_wasi_ctx(plugin_dir: &std::path::Path, name: &str) -> anyhow::Result<wasmtime_wasi::WasiCtx> {
+pub fn build_wasi_ctx(plugin_dir: &std::path::Path, name: &str) -> anyhow::Result<wasmtime_wasi::preview1::WasiP1Ctx> {
     use wasmtime_wasi::{DirPerms, FilePerms, WasiCtxBuilder};
     let mut b = WasiCtxBuilder::new();
     b.inherit_stdio().inherit_env().inherit_args();
     // 插件目录可读写（其他路径由 wasi:sockets/filesystem 原生能力覆盖，全授予）
     b.preopened_dir(plugin_dir, "/plugin", DirPerms::all(), FilePerms::all());
     b.arg(name);
-    Ok(b.build())
+    Ok(b.build_p1())
 }
 
 /// 把全部 host_* 注册到 linker（插件按名 import）。
@@ -427,13 +427,13 @@ pub fn write_bytes_to_store(
         .get_export(&mut *store, "memory")
         .and_then(|e| e.into_memory())
         .ok_or_else(|| anyhow::anyhow!("插件未导出 memory"))?;
-    let base = mem.data(store).len();
+    let base = mem.data(&mut *store).len();
     let needed = b.len().saturating_sub(0);
     // 增长一页以上空间，避免覆盖已有数据
     let pages = (needed + 0xffff) / 0x10000 + 1;
-    let new = mem.grow(store, pages as u64).map_err(|e| anyhow::anyhow!("memory.grow 失败: {e}"))?;
+    let new = mem.grow(&mut *store, pages as u64).map_err(|e| anyhow::anyhow!("memory.grow 失败: {e}"))?;
     let at: usize = base.max((new as usize) * 0x10000);
-    mem.write(store, at, b).map_err(|e| anyhow::anyhow!("写入插件内存失败: {e}"))?;
+    mem.write(&mut *store, at, b).map_err(|e| anyhow::anyhow!("写入插件内存失败: {e}"))?;
     Ok(at)
 }
 
@@ -462,7 +462,7 @@ fn register_uds_tunnel_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()>
         let path = match read_str(&mut c, p, l) { Some(s) => s, None => return -1 };
         let uds = match c.data().uds.clone() { Some(u) => u, None => return -1 };
         match UnixStream::connect(&path) {
-            Ok(s) => { s.set_nonblocking(true).ok(); let h = { let mut uu = uds_streams().lock().unwrap(); uu.open(&path) }; uds_streams().lock().unwrap().insert(h, Mutex::new(s)); h as i64 }
+            Ok(s) => { s.set_nonblocking(true).ok(); let h = uds.open(&path); uds_streams().lock().unwrap().insert(h, Mutex::new(s)); h as i64 }
             Err(_) => -1,
         }
     })?;
@@ -500,7 +500,7 @@ fn register_process_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
             match cmd.spawn() {
                 Ok(child) => {
                     let pid = child.id().unwrap_or(0) as i64;
-                    c.data().children.insert(pid as u32, child);
+                    c.data_mut().children.insert(pid as u32, child);
                     pid
                 }
                 Err(_) => 0,
@@ -510,7 +510,7 @@ fn register_process_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     // wait(pid) -> exitcode ; -2 表示还在跑, -1 表示无此子进程（非阻塞 try_wait；
     // 需要阻塞等待请插件侧自行轮询。避免 async func_wrap 的复杂签名。）
     linker.func_wrap("mlbot", "wait", |mut c: Caller<'_, HostState>, pid: i64| -> i32 {
-        let map = &mut c.data().children;
+        let map = &mut c.data_mut().children;
         let Some(child) = map.get_mut(&(pid as u32)) else { return -1; };
         match child.try_wait() {
             Ok(Some(st)) => { map.remove(&(pid as u32)); st.code().unwrap_or(-1) as i32 }
@@ -801,7 +801,7 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     });
     ti1s!("i18n_thread_set_fallback_order", |s:&str| {
         let v:Vec<String>=serde_json::from_str(s).unwrap_or_default();
-        qx::thread_set_fallback_order(&v.iter().map(|x|x.as_str()).collect::<Vec<_>>())
+        qx::thread_set_fallback_order(&v.iter().map(|x|x.clone()).collect::<Vec<_>>())
     });
     macro_rules! ti0r {
         ($nm:literal, $f:expr) => {
@@ -890,6 +890,7 @@ impl HostServices for StubServices {
     fn exec_self(&self, _p: &str, _a: &[String]) -> anyhow::Result<()> { Ok(()) }
 }
 
-pub fn install_http_notify(tx: tokio::sync::mpsc::UnboundedSender<(String,u64)>) { let _=HTTP_NOTIFY.set(tx); }
-pub fn take_http_resp(owner: &str, id: u64) -> Option<HttpResponse> { http_resp_map().lock().unwrap().remove(&(owner.to_string(), id)) }
-pub(crate) fn store_http_resp(owner:&str,id:u64,r:HttpResponse){ http_resp_map().lock().unwrap().insert((owner.to_string(),id),r); let _=(owner,id); }
+pub fn take_http_resp(owner: &str, id: u64) -> Option<HttpResponse> {
+    crate::wasm::registry::mailbox_of(owner)
+        .and_then(|mb| mb.http_resps.lock().unwrap().remove(&id))
+}

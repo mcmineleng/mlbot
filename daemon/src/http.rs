@@ -51,7 +51,7 @@ pub fn spawn_wasm_http_reaper(waiters: Arc<Mutex<std::collections::HashMap<(Stri
             if let Some(resp) = crate::wasm::host::take_http_resp(&owner, id) {
                 let mut g = waiters.lock().unwrap();
                 if let Some(sender) = g.remove(&(owner, id)) {
-                    let mut b = Response::builder().status(resp.status.unwrap_or(200));
+                    let mut b = Response::builder().status(resp.status);
                     for (k, v) in resp.headers { b = b.header(k, v); }
                     let _ = sender.send(b.body(Body::from(resp.body)).unwrap_or_else(|_| bad_request()));
                 }
@@ -69,6 +69,8 @@ pub async fn serve(
 ) -> anyhow::Result<()> {
     let local = se.as_socket_str();
     let state = AppState {
+        wasm_pm: None,
+        wasm_http_waiters: None,
         bus,
         local: local.clone(),
         socks,

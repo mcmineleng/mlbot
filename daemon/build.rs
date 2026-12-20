@@ -56,6 +56,17 @@ fn main() {
 
     // 内置 C/POSIX 表 -> 生成 match 源码，静态嵌入二进制。
     let builtin_rs = qx_locale::render_builtin_rs(&res.builtin, "qx_builtin");
+    // qx-locale 生成的源码首行带 inner attribute（#![allow(clippy::all)]），
+    // 但 i18n.rs 用 include!() 把它嵌进函数/模块内部，inner attribute 在那种上下文非法。
+    // 这里逐行剥掉 inner attribute（#![...]），保留其余内容。
+    let builtin_rs: String = builtin_rs
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !t.starts_with("#![")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     std::fs::write(out_dir.join("qx_builtin.rs"), builtin_rs).expect("写 qx_builtin.rs 失败");
 
     println!("builtin C/POSIX keys: {}", res.builtin.len());

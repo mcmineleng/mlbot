@@ -17,7 +17,7 @@ pub mod router;
 pub mod services;
 pub mod uds_tunnels;
 
-pub use engine::{ModuleCache, WasmPlugin};
+pub use engine::{ModuleCache, WasmPlugin}; // re-export
 pub use host::{HostServices, HostState, PluginMailbox};
 pub use router::Router;
 pub use services::RealServices;

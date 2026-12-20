@@ -120,8 +120,8 @@ impl WasmPlugin {
             .instantiate(&mut store, module)
             .context("实例化 wasm 插件失败（import 不满足？）")?;
 
-        let main_fn = instance.get_typed_func(&store, "plugin_main").ok();
-        let stop_fn = instance.get_typed_func(&store, "plugin_stop").ok();
+        let main_fn = instance.get_typed_func(&mut store, "plugin_main").ok();
+        let stop_fn = instance.get_typed_func(&mut store, "plugin_stop").ok();
         let reload_fn = instance.get_typed_func(&mut store, "plugin_reload").ok();
 
         // 把 self 的 store 里 HostState 记一下插件名
@@ -164,14 +164,14 @@ impl WasmPlugin {
             let p = super::host::write_bytes_to_store(&mut self.store, &self.instance, cmdline.as_bytes())?;
             (p as i64, cmdline.len() as i32)
         };
-        f.call(&mut self.store, ptr, len)
+        f.call(&mut self.store, (ptr, len))
             .context("plugin_main 调用失败(可能 trap)")
     }
 
     /// 调 plugin_stop：插件应置停止标志，使 main 尽快返回。
     pub fn call_stop(&mut self) -> Result<()> {
         match self.stop_fn {
-            Some(f) => f.call(&mut self.store).context("plugin_stop 调用失败"),
+            Some(f) => f.call(&mut self.store, ()).context("plugin_stop 调用失败"),
             None => Ok(()),
         }
     }
@@ -179,7 +179,7 @@ impl WasmPlugin {
     /// 调 plugin_reload：插件自定义重载（配置等），不碰代码。
     pub fn call_reload(&mut self) -> Result<i32> {
         match self.reload_fn {
-            Some(f) => f.call(&mut self.store).context("plugin_reload 调用失败"),
+            Some(f) => f.call(&mut self.store, ()).context("plugin_reload 调用失败"),
             None => Ok(0),
         }
     }
@@ -187,7 +187,7 @@ impl WasmPlugin {
     /// 投递事件：调插件导出的 plugin_event_message / plugin_event_command / plugin_event_log。
     pub fn dispatch_event(&mut self, json: &str) -> Result<()> {
         match mailbox_of(&self.name) {
-            Some(mb) => { mb.push_event(json); Ok(()) }
+            Some(mb) => { mb.push_event(json.to_string()); Ok(()) }
             None => Err(anyhow!("插件 {} 未运行或邮箱已注销", self.name)),
         }
     }
