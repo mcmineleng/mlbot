@@ -45,9 +45,11 @@ struct Flags {
     install_zip: Option<std::path::PathBuf>,
     install_into: Option<std::path::PathBuf>,
     config_file: Option<std::path::PathBuf>,
-    /// --version / -V：打印版本与构建信息后退出。
+    /// --version / -V：打印 `name version (mode)` 后退出。
+    /// 叠加 --json 时只输出 {name,version,mode} 三项 JSON。
     version: bool,
-    /// --build-info：打印详细构建信息（JSON 友好）后退出。
+    /// --build-info：打印详细构建信息（人类可读多行）后退出。
+    /// 叠加 --json 时输出全量 JSON。
     build_info: bool,
 }
 
@@ -79,28 +81,66 @@ impl Flags {
     }
 }
 
-/// 打印版本信息（--version）。
+/// 构建模式：debug / release。
+fn build_mode() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
+}
+
+/// --version：精简单行 `name version (mode)`。
 fn print_version() {
-    let dirty = if generated::BUILD_DIRTY { " (dirty)" } else { "" };
-    println!("mlbot {}", env!("CARGO_PKG_VERSION"));
     println!(
-        "commit {}{}  target {}",
-        generated::BUILD_COMMIT,
-        dirty,
-        generated::BUILD_TARGET
-    );
-    println!("built  {}", generated::BUILD_TIME);
-    println!(
-        "rustc  {} ({})",
-        generated::BUILD_RUSTC_VERSION, generated::BUILD_RUSTC_COMMIT
+        "{} {} ({})",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        build_mode()
     );
 }
 
-/// 打印详细构建信息（--build-info），单行 JSON。
-fn print_build_info() {
+/// --version --json：只给 name/version/mode 三项。
+fn print_version_json() {
     let json = serde_json::json!({
         "name": env!("CARGO_PKG_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
+        "mode": build_mode(),
+    });
+    println!("{json}");
+}
+
+/// --build-info：详细构建信息（人类可读多行）。
+fn print_build_info() {
+    let dirty = if generated::BUILD_DIRTY { " (dirty)" } else { "" };
+    println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    println!("mode    {}", build_mode());
+    println!("commit  {}{}", generated::BUILD_COMMIT, dirty);
+    println!("target  {}", generated::BUILD_TARGET);
+    println!("built   {}", generated::BUILD_TIME);
+    println!(
+        "rustc   {} ({})",
+        generated::BUILD_RUSTC_VERSION, generated::BUILD_RUSTC_COMMIT
+    );
+    println!("rustc built {}", generated::BUILD_RUSTC_BUILT_TIME);
+    println!(
+        "locales static=[{}] dynamic=[{}] fallback=[{}]",
+        generated::STATIC_LOCALES
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+            .join(", "),
+        generated::DYNAMIC_LOCALES.join(", "),
+        generated::FALLBACK_LIST.join(", "),
+    );
+}
+
+/// --build-info --json：全量 JSON。
+fn print_build_info_json() {
+    let json = serde_json::json!({
+        "name": env!("CARGO_PKG_NAME"),
+        "version": env!("CARGO_PKG_VERSION"),
+        "mode": build_mode(),
         "commit": generated::BUILD_COMMIT,
         "dirty": generated::BUILD_DIRTY,
         "target": generated::BUILD_TARGET,
@@ -141,11 +181,19 @@ fn log_use_color() -> bool {
 async fn main() {
     let flags = Flags::parse();
     if flags.build_info {
-        print_build_info();
+        if flags.json {
+            print_build_info_json();
+        } else {
+            print_build_info();
+        }
         std::process::exit(0);
     }
     if flags.version {
-        print_version();
+        if flags.json {
+            print_version_json();
+        } else {
+            print_version();
+        }
         std::process::exit(0);
     }
     hide_ctrl_c_echo();
