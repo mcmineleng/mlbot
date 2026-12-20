@@ -1,0 +1,21 @@
+# webui 插件默认编译目标：wasm。
+# 设了 build.target 后，本 crate 目录内任何 `cargo build` 默认产出 wasm，
+# 不用每次手敲 --target。CI / Makefile 可用环境变量 WASM_TARGET 覆盖
+# （见 Makefile.toml），或用 `cargo build --target <三元组>` 临时覆盖。
+#
+# 注意：daemon 侧 engine.rs 目前用 core wasm（wasmtime::Linker<HostState>）
+# + wasi preview1（preview1::add_to_linker_sync）实例化，SDK 也走
+# #[link(wasm_import_module="mlbot")] 的 core 导入约定。严格讲这对应
+# wasm32-wasip1（core module + preview1）；仓库现有文档/注释统一写的是
+# wasm32-wasip2，这里先与文档保持一致。若运行时报“ incompatible component
+# / core module”之类，把下面 target 改成 "wasm32-wasip1" 即可。
+[build]
+target = "wasm32-wasip2"
+
+# wasm 体积优先：插件要被宿主 instantiate，小体积利于加载。
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# wasm 不需要 unwind；panic 直接 abort 更小（宿主靠 trap 隔离）
+panic = "abort"

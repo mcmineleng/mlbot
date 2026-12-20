@@ -6,24 +6,36 @@
 # 注意：不要在此声明 [env] MLBOT_PROFILE，否则会盖掉父级传入的值；脚本用 ${MLBOT_PROFILE:-release} 兜底。
 
 [tasks.build]
-description = "构建 webui 并放入 outputs/webui-<arch>/"
+description = "构建 webui(wasm) 并放入 outputs/（plugin.wasm + general/ + i18n/ + package.toml）"
 clear = true
 script_runner = "@shell"
 script = '''
 prof="${MLBOT_PROFILE:-release}"
-arch=$(rustc -vV | sed -n 's/^host: //p')
-[ -z "$arch" ] && arch=unknown
+# WASM 目标三元组：默认 wasm32-wasip2（与 .cargo/config.toml、SDK 文档一致），
+# 可用环境变量 WASM_TARGET 覆盖（若运行时要求 core module/preview1，改成 wasm32-wasip1）。
+wasm_target="${WASM_TARGET:-wasm32-wasip2}"
 bin=webui
-echo "[mlbot] plugin webui build profile=$prof arch=$arch bin=$bin"
+echo "[mlbot] plugin webui build profile=$prof target=$wasm_target bin=$bin"
+# 显式 --target 覆盖 .cargo/config.toml 的默认值，保证 Makefile 与配置一致。
 if [ "$prof" = "release" ]; then
-  cargo build --release || exit 1
+  cargo build --target "$wasm_target" --release || exit 1
 else
-  cargo build || exit 1
+  cargo build --target "$wasm_target" || exit 1
 fi
-ext=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ext=".exe" ;; esac
-out="outputs/${bin}-${arch}"
+# wasm 产物：target/<triple>/<profile>/<bin>.wasm
+# cargo 的 profile 目录名：release->release，debug->debug
+prof_dir="$prof"; [ "$prof" = "debug" ] && prof_dir=debug
+wasm_src="target/$wasm_target/$prof_dir/$bin.wasm"
+out="outputs"
 rm -rf "$out"; mkdir -p "$out"
-cp "target/$prof/$bin$ext" "$out/" 2>/dev/null || echo "[mlbot] 警告：未找到产物 target/$prof/$bin$ext"
+if [ -f "$wasm_src" ]; then
+  # manifest.toml [run] wasm = "plugin.wasm" —— 产物统一命名 plugin.wasm
+  cp -f "$wasm_src" "$out/plugin.wasm"
+  echo "[mlbot] webui wasm -> $out/plugin.wasm ($(wc -c < "$out/plugin.wasm") bytes)"
+else
+  echo "[mlbot] 警告：未找到 wasm 产物 $wasm_src"
+  echo "[mlbot] 提示：确认已安装 target：rustup target add $wasm_target"
+fi
 # 盲拷 general/ 整个目录到 outputs/（general/manifest.toml 等），主 Makefile 原样照搬
 if [ -d "general" ]; then
   rm -rf "outputs/general"; mkdir -p "outputs/general"
