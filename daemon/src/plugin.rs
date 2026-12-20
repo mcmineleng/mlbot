@@ -4,7 +4,7 @@
 
 use crate::log;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,16 +12,12 @@ use tokio::sync::Mutex;
 
 use crate::config::{self, Manifest};
 use crate::wasm::engine::{self, ModuleCache, WasmPlugin};
-use crate::wasm::host::HostState;
-use crate::wasm::registry::{
-    self, ctl_channel, CtlMsg, CtlTx, PluginMailbox,
-};
+use crate::wasm::host::{self, PluginMailbox};
+use crate::wasm::registry::{self, ctl_channel, CtlMsg, CtlTx};
 use crate::wasm::router::Router;
-use crate::wasm::services::{self, RealServices, SharedServices};
+use crate::wasm::services::{RealServices, SharedServices};
 use crate::wasm::uds_tunnels::UdsTunnels;
-
-/// 历史事件存储上限（内存侧；落盘由 storage 层负责）
-const LOG_MEM_LIMIT: usize = 2000;
+use crate::wasm::store_query;
 
 #[derive(Debug)]
 pub struct RunningWasm {
@@ -41,8 +37,6 @@ pub struct PluginManager {
     uds: UdsTunnels,
     base_dir: PathBuf,
     exit_timeout_secs: u64,
-    /// 框架日志环形缓冲（供插件 query_log 查 framework 域）
-    log_ring: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
 struct ManagerInner {
@@ -79,7 +73,6 @@ impl PluginManager {
             uds: UdsTunnels::new(),
             base_dir,
             exit_timeout_secs,
-            log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(LOG_MEM_LIMIT))),
         }
     }
 
@@ -92,7 +85,7 @@ impl PluginManager {
     }
 
     /// 扫描 plugins.toml，启动全部启用插件。
-    pub async fn start_all(&self, base_dir: &PathBuf, plugins_dir: &PathBuf) -> anyhow::Result<()> {
+    pub async fn start_all(&self, base_dir: &Path, plugins_dir: &Path) -> anyhow::Result<()> {
         let entries = config::load_plugins(base_dir)?;
         for e in entries {
             if !e.is_enabled() {
@@ -111,7 +104,7 @@ impl PluginManager {
     /// 启动单插件：编译/取缓存 Module → 建 Store+Instance → 开线程跑 plugin_main。
     pub async fn start_one(
         &self,
-        plugins_dir: &PathBuf,
+        plugins_dir: &Path,
         entry: &config::PluginEntry,
     ) -> anyhow::Result<()> {
         let dir_name = entry.dir_name().to_string();
@@ -122,17 +115,14 @@ impl PluginManager {
         }
 
         let manifest = Manifest::load(&plugin_dir).ok();
-        let module = self.modules.get_or_compile(&wasm_path)?;
+        let name = entry.id.clone();
+        let module = self.modules.get_or_compile(&name, &wasm_path)?;
 
         let mailbox = PluginMailbox::new();
         registry::register_mailbox(&entry.id, mailbox.clone());
         let (ctl_tx, ctl_rx) = ctl_channel();
 
-        let mut wasi_ctx = engine::build_wasi_ctx(&plugin_dir, manifest.as_ref())?;
-        let services: SharedServices = self.services.clone();
-        let router = self.router.clone();
-        let uds = self.uds.clone();
-        let name = entry.id.clone();
+        let wasi_ctx = host::build_wasi_ctx(&plugin_dir, manifest.as_ref())?;
         let mut plugin = WasmPlugin::instantiate_with_services(
             &module,
             &name,
@@ -140,11 +130,6 @@ impl PluginManager {
             self.services.clone(),
             self.router.clone(),
             self.uds.clone(),
-            mailbox,
-            ctl_rx,
-            services,
-            router,
-            uds,
             mailbox,
             ctl_rx,
         )?;
@@ -156,7 +141,6 @@ impl PluginManager {
             std::sync::atomic::Ordering::SeqCst,
         )));
         let flag = stop_flag.clone();
-        let ep = epoch.clone();
         let pname = name.clone();
 
         let handle = std::thread::Builder::new()
@@ -165,7 +149,7 @@ impl PluginManager {
                 let code = match plugin.call_main("") {
                     Ok(c) => c,
                     Err(e) => {
-                        log::emit(log::Ev::PluginError {
+                        log::emit(log::Ev::PluginStartFailed {
                             id: pname.clone(),
                             reason: format!("plugin_main 退出异常: {e}"),
                         });
@@ -174,7 +158,7 @@ impl PluginManager {
                 };
                 // main 返回后尝试调 plugin_stop（优雅收尾），随后 drop(plugin) 真卸载
                 if let Err(e) = plugin.call_stop() {
-                    log::emit(log::Ev::PluginError {
+                    log::emit(log::Ev::PluginStartFailed {
                         id: pname.clone(),
                         reason: format!("plugin_stop 调用失败: {e}"),
                     });
@@ -208,7 +192,7 @@ impl PluginManager {
         }
     }
 
-    /// 停止：先发 CtlMsg::Stop，再递增 epoch 打断阻塞中的插件；超时未退则强杀线程（epoch 二次）。
+    /// 停止：先发 CtlMsg::Stop，再递增 epoch 打断阻塞中的插件；超时未退则再 bump epoch。
     pub async fn stop_one(&self, id: &str) -> anyhow::Result<()> {
         let running = {
             let mut inner = self.inner.lock().await;
@@ -223,18 +207,14 @@ impl PluginManager {
         let timeout = Duration::from_secs(self.exit_timeout_secs.max(1));
         let joined = tokio::task::spawn_blocking(move || {
             let Some(h) = handle else { return true };
-            match h.join_timeout(timeout) {
-                Ok(Ok(_)) => true,
-                Ok(Err(_)) => false,
-                Err(_) => false,
-            }
+            h.join_timeout(timeout).is_some()
         })
         .await
         .unwrap_or(false);
         if !joined {
             // 仍未退：再 bump 一次 epoch（下一次 wasm 触碰即 trap），记日志不强行 abort
             engine::bump_epoch();
-            log::emit(log::Ev::PluginError {
+            log::emit(log::Ev::PluginStartFailed {
                 id: id.to_string(),
                 reason: format!("插件 {id} 未能在 {timeout:?} 内退出，已再次发送 epoch 中断"),
             });
@@ -282,18 +262,13 @@ impl PluginManager {
     /// 事件投递：推入插件 mailbox，插件在 main 循环里 poll_event 取。
     pub fn dispatch_event(&self, plugin_id: &str, json: &str) -> bool {
         registry::mailbox_of(plugin_id)
-            .map(|mb| mb.push_event(json))
+            .map(|mb| mb.push_event(json.to_string()))
             .is_some()
     }
 
     /// 记录框架日志到环形缓冲（供插件 query_log scope=framework 查询）
     pub fn push_framework_log(&self, entry: serde_json::Value) {
-        let mut ring = self.log_ring.lock().unwrap();
-        ring.push_back(entry.clone());
-        while ring.len() > LOG_MEM_LIMIT { ring.pop_front(); }
-        let mut g = recent_logs().unwrap().lock().unwrap();
-        g.push_back(entry);
-        while g.len() > LOG_MEM_LIMIT { g.pop_front(); }
+        store_query::push_framework_log(entry);
     }
 
     pub async fn list_running(&self) -> Vec<String> {
@@ -307,24 +282,28 @@ impl PluginManager {
     }
 }
 
-/// JoinHandle 超时等待扩展（std 的 JoinHandle 没有 timeout join；用 try_wait 轮询兜底）
+/// 框架日志环形缓冲访问（供 store_query 查询用）。
+pub fn recent_logs() -> Option<&'static Mutex<VecDeque<serde_json::Value>>> {
+    Some(store_query::recent_logs())
+}
+
+/// JoinHandle 超时等待：std 的 JoinHandle 无超时 join，轮询 is_finished + 短睡兜底。
+/// 完成返回 Some(结果)，超时返回 None。
 trait JoinTimeout<T> {
-    fn join_timeout(self, timeout: Duration) -> std::thread::Result<T>;
+    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>>;
 }
 
 impl<T> JoinTimeout<T> for std::thread::JoinHandle<T> {
-    fn join_timeout(self, timeout: Duration) -> std::thread::Result<T> {
-        // std 无原生超时 join：轮询 is_finished + 短睡；超时返回 Err 语义由调用方处理。
+    fn join_timeout(self, timeout: Duration) -> Option<std::thread::Result<T>> {
         let deadline = std::time::Instant::now() + timeout;
         let mut h = Some(self);
         loop {
             let handle = h.as_ref().unwrap();
-            // 利用 is_finished 轮询（1ms 精度足够；退出应远快于超时）
             if handle.is_finished() {
-                return h.take().unwrap().join();
+                return Some(h.take().unwrap().join());
             }
             if std::time::Instant::now() >= deadline {
-                return Err("join 超时".into());
+                return None;
             }
             std::thread::sleep(Duration::from_millis(5));
         }

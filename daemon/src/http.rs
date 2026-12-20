@@ -49,7 +49,7 @@ pub fn spawn_wasm_http_reaper(waiters: Arc<Mutex<std::collections::HashMap<(Stri
     tokio::spawn(async move {
         while let Some((owner, id)) = rx.recv().await {
             if let Some(resp) = crate::wasm::host::take_http_resp(&owner, id) {
-                let mut g = waiters.lock().await;
+                let mut g = waiters.lock().unwrap();
                 if let Some(sender) = g.remove(&(owner, id)) {
                     let mut b = Response::builder().status(resp.status.unwrap_or(200));
                     for (k, v) in resp.headers { b = b.header(k, v); }
@@ -162,12 +162,12 @@ async fn dispatch_wasm_http(
     };
     mb.push_http(crate::wasm::host::PendingHttpRequest {
         req_id, method, path: rest_path.to_string(),
-        query: uri.query().unwrap_or("").to_string(), headers, body,
+        query: Some(uri.query().unwrap_or("").to_string()), headers: headers.into_iter().collect(), body,
     });
     let key = (owner.to_string(), req_id);
     let (tx, rx) = tokio::sync::oneshot::channel::<Response<axum::body::Body>>();
     if let Some(waiters) = st.wasm_http_waiters.as_ref() {
-        { let mut g = waiters.lock().await; g.insert(key, tx); }
+        { let mut g = waiters.lock().unwrap(); g.insert(key, tx); }
     }
     let resp = timeout(std::time::Duration::from_secs(30), async {
         match rx.await { Ok(r) => r, Err(_) => bad_request() }

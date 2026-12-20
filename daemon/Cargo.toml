@@ -48,6 +48,9 @@ sha2 = "0.10"
 hex = "0.4"
 # i18n：运行时按需把 <语言>.mp 解码成 key -> 文本 的 map
 rmp-serde = "1"
+# 查询条件正则匹配（store_query）+ 插件侧日志宏
+regex = "1"
+tracing = "0.1"
 
 # ---- Wasm 插件运行器（实验期：JIT，引擎选 Wasmtime）----
 # 硬门槛：JIT+AOT 双支持 / 注入宿主函数 / 宿主调 Wasm 导出 / 一插件一 Store 可 drop 真卸载。

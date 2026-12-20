@@ -66,7 +66,20 @@ fn resolve(base_dir: &Path, p: &str) -> PathBuf {
     if pb.is_absolute() { pb } else { base_dir.join(pb) }
 }
 
-pub fn msg_ram() -> &'static Mutex<VecDeque<MsgStoreRecord>> {
+pub static LOG_RING: std::sync::OnceLock<tokio::sync::Mutex<std::collections::VecDeque<serde_json::Value>>> = std::sync::OnceLock::new();
+const LOG_MEM_LIMIT: usize = 2000;
+pub fn recent_logs() -> &'static tokio::sync::Mutex<std::collections::VecDeque<serde_json::Value>> {
+    LOG_RING.get_or_init(|| tokio::sync::Mutex::new(std::collections::VecDeque::with_capacity(LOG_MEM_LIMIT)))
+}
+pub fn push_framework_log(entry: serde_json::Value) {
+    let _ = append_log(&entry);
+    let ring = recent_logs();
+    if let Ok(mut g) = ring.try_lock() {
+        if g.len() >= LOG_MEM_LIMIT { g.pop_front(); }
+        g.push_back(entry);
+    }
+}
+fn msg_ram() -> &'static Mutex<VecDeque<MsgStoreRecord>> {
     MSG_RAM.get_or_init(|| Mutex::new(VecDeque::with_capacity(RAM_DEFAULT)))
 }
 
@@ -236,7 +249,7 @@ pub fn query_log(base_dir: &Path, cond: &QueryCond) -> anyhow::Result<String> {
     // 内存：框架 log 环（plugin.rs 维护，{level,target,timestamp,message,...}）
     if out.len() < cond.limit.unwrap_or(usize::MAX) {
         let re = cond.regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
-        if let Some(ring) = crate::plugin::recent_logs() {
+        if let Some(ring) = recent_logs() {
             for e in ring.lock().unwrap().iter().rev() {
                 if match_cond(e, cond, &re) { out.push(e.clone()); if out.len() >= cond.limit.unwrap_or(usize::MAX) { break; } }
             }

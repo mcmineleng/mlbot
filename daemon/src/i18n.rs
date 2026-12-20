@@ -40,7 +40,7 @@ pub fn init(config_dir: &Path, _plugins_dir: &Path, lang: &str) {
     let _ = set_locale_dir(&dirs);
     let _ = set_domain(FRAMEWORK_DOMAIN);
     // 回退链：当前 -> C（内置英文兜底）
-    let _ = set_fallback_order(&["C"]);
+    let _ = set_fallback_order(&["C".to_string()]);
     let _ = set_locale(lang);
     INIT.set(()).ok();
 }
@@ -118,7 +118,7 @@ pub fn expand_with(
 
 /// 查内置 C 表（编译期内嵌），磁盘无 .locale 时的最终兜底。
 pub fn builtin_lookup(key: &str) -> Option<String> {
-    qx_builtin::qx_builtin_get(key).map(|s| s.to_string())
+    qx_builtin::qx_builtin(key).map(|s| s.to_string())
 }
 
 /// 暴露 qx-locale 的规范化工具，供 wasm/其他模块复用。

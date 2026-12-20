@@ -92,15 +92,15 @@ pub fn try_register_command(cmd: &str, plugin: &str) -> Result<bool, String> {
     let mut m = commands().lock().unwrap();
     if let Some(old) = m.get(cmd) {
         if old == plugin { return Ok(false); }
-        let o = old.clone(); m.insert(cmd.into(), plugin.into()); return Ok(true);
+        m.insert(cmd.into(), plugin.into()); return Ok(true);
     }
     m.insert(cmd.into(), plugin.into()); Ok(false)
 }
 
 pub fn unregister_plugin_all(plugin: &str) {
     unregister_commands(plugin);
-    crate::wasm::router::unregister_plugin(super::router::static_router(), plugin);
-    super::router::unregister_plugin(ws_r(), plugin);
+    super::router::static_router().unregister_plugin(plugin);
+    ws_r().unregister_plugin(plugin);
 }
 
 pub fn command_map() -> HashMap<String, String> { commands().lock().unwrap().clone() }
@@ -112,5 +112,6 @@ pub fn unregister_commands(plugin: &str) {
 
 fn ws_r() -> &'static Router { static R: OnceLock<Router> = OnceLock::new(); R.get_or_init(Router::new) }
 pub fn ws_router() -> &'static Router { ws_r() }
-#[allow(dead_code)]
-fn _unused(){}
+
+/// 全局 HTTP 路由表（services.rs 注册路由用）。
+pub fn router() -> &'static Router { super::router::static_router() }

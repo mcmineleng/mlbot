@@ -15,9 +15,11 @@ pub mod store_query;
 pub mod outbound;
 pub mod router;
 pub mod services;
+pub mod uds_tunnels;
 
 pub use engine::{ModuleCache, WasmPlugin};
-pub use host::{HostServices, HostState};
-pub use router::{Router, UdsTunnels};
+pub use host::{HostServices, HostState, PluginMailbox};
+pub use router::Router;
 pub use services::RealServices;
-pub use registry::{mailbox_of, all_plugin_names, register_mailbox, unregister_mailbox, CtlMsg, PluginMailbox};
+pub use uds_tunnels::UdsTunnels;
+pub use registry::{mailbox_of, all_plugin_names, register_mailbox, unregister_mailbox, CtlMsg};

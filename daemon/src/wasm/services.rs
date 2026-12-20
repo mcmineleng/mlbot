@@ -52,18 +52,14 @@ impl RealServices {
         if path.is_empty() {
             return val;
         }
-        let mut root = Value::Object(Map::new());
-        let mut cur = &mut root;
-        for (i, seg) in path.iter().enumerate() {
-            let obj = cur.as_object_mut().unwrap();
-            if i + 1 == path.len() {
-                obj.insert(seg.clone(), val.clone());
-            } else {
-                obj.insert(seg.clone(), Value::Object(Map::new()));
-                cur = obj.get_mut(seg).unwrap();
-            }
+        // 从里向外反向包裹：a.b.c = val → {"a":{"b":{"c":val}}}
+        let mut cur = val;
+        for seg in path.iter().rev() {
+            let mut m = Map::new();
+            m.insert(seg.clone(), cur);
+            cur = Value::Object(m);
         }
-        root
+        cur
     }
 }
 
@@ -195,17 +191,23 @@ impl HostServices for RealServices {
                 Err(owner) => { r.ok = false; r.conflict = Some(c.clone()); r.by = Some(owner); break; }
             }
         }
-        // HTTP/WS 路由注册
+        // HTTP/WS 路由注册（Router::register 批量吃 &[RouteDecl]，返回每条结果）
         let router = super::registry::router();
-        for rt in &decl.http_routes {
-            let k = match rt.kind.as_str() { "prefix" => super::router::Kind::Prefix, "root" => super::router::Kind::Root, _ => super::router::Kind::Exact };
-            let m = if rt.mode.eq_ignore_ascii_case("force") { super::router::Mode::Force } else { super::router::Mode::Normal };
-            if let Err(e) = router.register(&rt.path, k, m, plugin) { r.ok = false; r.conflict = Some(format!("http:{}", rt.path)); r.by = Some(e); }
+        for res in router.register(plugin, &decl.http_routes, false) {
+            if !res.ok {
+                r.ok = false;
+                r.conflict = Some(format!("http:{}", res.conflict.unwrap_or_default()));
+                r.by = res.by;
+                break;
+            }
         }
-        for rt in &decl.ws_routes {
-            let k = match rt.kind.as_str() { "prefix" => super::router::Kind::Prefix, "root" => super::router::Kind::Root, _ => super::router::Kind::Exact };
-            let m = if rt.mode.eq_ignore_ascii_case("force") { super::router::Mode::Force } else { super::router::Mode::Normal };
-            if let Err(e) = super::registry::ws_router().register(&rt.path, k, m, plugin) { r.ok = false; r.conflict = Some(format!("ws:{}", rt.path)); r.by = Some(e); }
+        for res in super::registry::ws_router().register(plugin, &decl.ws_routes, true) {
+            if !res.ok {
+                r.ok = false;
+                r.conflict = Some(format!("ws:{}", res.conflict.unwrap_or_default()));
+                r.by = res.by;
+                break;
+            }
         }
         super::store_query::init(&self.base_dir);
         r

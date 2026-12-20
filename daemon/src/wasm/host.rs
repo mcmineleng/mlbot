@@ -194,9 +194,7 @@ pub fn build_wasi_ctx(plugin_dir: &std::path::Path, name: &str) -> anyhow::Resul
     let mut b = WasiCtxBuilder::new();
     b.inherit_stdio().inherit_env().inherit_args();
     // 插件目录可读写（其他路径由 wasi:sockets/filesystem 原生能力覆盖，全授予）
-    let dir = std::fs::File::open(plugin_dir)
-        .map_err(|e| anyhow::anyhow!("打开插件目录失败: {e}"))?;
-    b.preopened_dir(dir, "/plugin", DirPerms::all(), FilePerms::all());
+    b.preopened_dir(plugin_dir, "/plugin", DirPerms::all(), FilePerms::all());
     b.arg(name);
     Ok(b.build())
 }
@@ -218,7 +216,7 @@ pub fn register_host_functions(linker: &mut Linker<HostState>) -> anyhow::Result
             let mut all: Vec<_> = h.into_iter().chain(w).filter(|x| x.conflict.is_some() || x.overridden).collect();
             if !all.is_empty() { res.conflict = Some(serde_json::to_string(&all).unwrap_or_default()); }
         }
-        c.data().decl = decl;
+        { let mut d = c.data_mut(); d.decl = decl; }
         write_return_str(&mut c, &serde_json::to_string(&res).unwrap_or_default());
         res.ok as i32
     })?;
@@ -434,7 +432,7 @@ pub fn write_bytes_to_store(
     // 增长一页以上空间，避免覆盖已有数据
     let pages = (needed + 0xffff) / 0x10000 + 1;
     let new = mem.grow(store, pages as u64).map_err(|e| anyhow::anyhow!("memory.grow 失败: {e}"))?;
-    let at = base.max(new * 0x10000);
+    let at: usize = base.max((new as usize) * 0x10000);
     mem.write(store, at, b).map_err(|e| anyhow::anyhow!("写入插件内存失败: {e}"))?;
     Ok(at)
 }
@@ -442,13 +440,15 @@ pub fn write_bytes_to_store(
 fn write_bytes(caller: &mut Caller<'_, HostState>, p: i64, b: &[u8]) -> i32 {
     let mem = match caller.get_export("memory").and_then(|m| m.into_memory()) { Some(m) => m, None => return -1 };
     let ptr = p as usize;
-    let mut st = match mem.data_mut(&mut *caller) { Ok(d) => d, Err(_) => return -1 };
+    let st = mem.data_mut(&mut *caller);
     if ptr.checked_add(b.len()).map_or(true, |e| e > st.len()) { return -1; }
     st[ptr..ptr + b.len()].copy_from_slice(b);
     b.len() as i32
 }
 
 /// UDS handle → 真 UnixStream（宿主持有；非阻塞）
+pub(crate) fn last_error_msg() -> String { String::new() }
+
 fn uds_streams() -> &'static Mutex<std::collections::BTreeMap<u64, Mutex<std::os::unix::net::UnixStream>>> {
     static S: std::sync::OnceLock<Mutex<std::collections::BTreeMap<u64, Mutex<std::os::unix::net::UnixStream>>>> = std::sync::OnceLock::new();
     S.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
@@ -462,7 +462,7 @@ fn register_uds_tunnel_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()>
         let path = match read_str(&mut c, p, l) { Some(s) => s, None => return -1 };
         let uds = match c.data().uds.clone() { Some(u) => u, None => return -1 };
         match UnixStream::connect(&path) {
-            Ok(s) => { s.set_nonblocking(true).ok(); let h = uds.open(&path); uds_streams().lock().unwrap().insert(h, Mutex::new(s)); h as i64 }
+            Ok(s) => { s.set_nonblocking(true).ok(); let h = { let mut uu = uds_streams().lock().unwrap(); uu.open(&path) }; uds_streams().lock().unwrap().insert(h, Mutex::new(s)); h as i64 }
             Err(_) => -1,
         }
     })?;
@@ -521,7 +521,7 @@ fn register_process_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
 
     // kill(pid, sig) -> 0/1   （Unix 用 libc::kill；其他平台 best-effort）
     linker.func_wrap("mlbot", "kill", |mut c: Caller<'_, HostState>, pid: i64, sig: i32| -> i32 {
-        let had = c.data().children.contains(&(pid as u32));
+        let had = c.data().children.contains_key(&(pid as u32));
         #[cfg(unix)]
         { let r = unsafe { libc::kill(pid as i32, sig) }; if had && r == 0 { 1 } else { 0 } }
         #[cfg(not(unix))]
@@ -582,7 +582,7 @@ fn register_ret_and_poll_fns(linker: &mut Linker<HostState>) -> anyhow::Result<(
             Some(m) => m,
             None => return -1,
         };
-        let buf = c.data().mailbox.ret_buf.lock().unwrap();
+        let rbuf = c.data().mailbox.ret_buf.clone(); let buf = rbuf.lock().unwrap();
         let n = (l as usize).min(buf.len());
         if n == 0 {
             return 0;
@@ -662,6 +662,8 @@ fn register_ret_and_poll_fns(linker: &mut Linker<HostState>) -> anyhow::Result<(
                     done: true,
                 },
             );
+            drop(map);
+            notify_http(&c.data().plugin_name, req_id as u64);
             0
         },
     )?;
@@ -693,10 +695,10 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
 
     // ---- 版本/错误 ----
     linker.func_wrap("mlbot", "i18n_version", |mut c: Caller<'_, HostState>| -> i64 {
-        wr!(&mut c, qx::version().unwrap_or_else(|_| "0.2.0-beta.1".into()))
+        wr!(&mut c, "0.2.0-beta.1")
     })?;
     linker.func_wrap("mlbot", "i18n_last_error", |mut c: Caller<'_, HostState>| -> i64 {
-        wr!(&mut c, qx::last_error().unwrap_or_default())
+        wr!(&mut c, crate::wasm::host::last_error_msg())
     })?;
 
     // ---- 全局配置：1 串入 -> int ----
@@ -713,11 +715,11 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     // 目录/回退：JSON 数组串入
     i1s!("i18n_set_locale_dir", |s: &str| {
         let v: Vec<String> = serde_json::from_str(s).unwrap_or_default();
-        qx::set_locale_dir(&v.iter().map(std::path::PathBuf::from).collect::<Vec<_>>())
+        qx::set_locale_dir(&v.iter().map(|s| s.clone()).collect::<Vec<_>>())
     });
     i1s!("i18n_set_fallback_order", |s: &str| {
         let v: Vec<String> = serde_json::from_str(s).unwrap_or_default();
-        qx::set_fallback_order(&v.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+        qx::set_fallback_order(&v.iter().map(|x| x.clone()).collect::<Vec<_>>())
     });
 
     // ---- 全局配置：0 入 -> 串 ----
@@ -732,13 +734,13 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     i0r!("i18n_get_system_locale",   || qx::get_system_locale().map(|s| s));
     i0r!("i18n_get_domain",          || qx::get_domain().map(|s| s));
     i0r!("i18n_get_locale_dir",      || qx::get_locale_dir().map(|v| serde_json::to_string(&v).unwrap_or_default()));
-    i0r!("i18n_get_fallback_order",  || Ok::<String, anyhow::Error>(serde_json::to_string(&qx::get_fallback_order()).unwrap_or_default()));
+    i0r!("i18n_get_fallback_order",  || Ok::<String, anyhow::Error>(serde_json::to_string(&qx::get_fallback_order().unwrap_or_default()).unwrap_or_default()));
 
     // ---- 加载 ----
     linker.func_wrap("mlbot", "i18n_load_locale_file",
         |mut c: Caller<'_, HostState>, p:i64,pn:i32, l:i64,ln:i32, d:i64,dn:i32| -> i32 {
             let path = rs!(&mut c,p,pn); let loc = rs!(&mut c,l,ln); let dom = rs!(&mut c,d,dn);
-            match qx::load_locale_file(std::path::Path::new(&path), &loc, &dom) { Ok(_)=>0, Err(_)=>-1 }
+            match qx::load_locale_file(&path, &loc, &dom) { Ok(_)=>0, Err(_)=>-1 }
         })?;
     linker.func_wrap("mlbot", "i18n_load_locale_bin",
         |mut c: Caller<'_, HostState>, b:i64,bn:i32, l:i64,ln:i32, d:i64,dn:i32| -> i32 {
@@ -783,7 +785,7 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
 
     // ---- 线程局部视图 ----
     linker.func_wrap("mlbot", "i18n_thread_enable",  |_c: Caller<'_, HostState>|->i32{ match qx::thread_locale_enable(){Ok(_)=>0,Err(_)=>-1} })?;
-    linker.func_wrap("mlbot", "i18n_thread_disable", |_c: Caller<'_, HostState>|->i32{ match qx::thread_locale_disable(){Ok(_)=>0,Err(_)=>-1} })?;
+    linker.func_wrap("mlbot", "i18n_thread_disable", |_c: Caller<'_, HostState>|->i32{ {qx::thread_locale_disable();0} })?;
     macro_rules! ti1s {
         ($nm:literal, $f:expr) => {
             linker.func_wrap("mlbot", $nm, |mut c: Caller<'_, HostState>, p: i64, l: i32| -> i32 {
@@ -795,7 +797,7 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     ti1s!("i18n_thread_set_domain", |s:&str| qx::thread_set_domain(s));
     ti1s!("i18n_thread_set_locale_dir", |s:&str| {
         let v:Vec<String>=serde_json::from_str(s).unwrap_or_default();
-        qx::thread_set_locale_dir(&v.iter().map(std::path::PathBuf::from).collect::<Vec<_>>())
+        qx::thread_set_locale_dir(&v.iter().map(|s| s.clone()).collect::<Vec<_>>())
     });
     ti1s!("i18n_thread_set_fallback_order", |s:&str| {
         let v:Vec<String>=serde_json::from_str(s).unwrap_or_default();
@@ -816,7 +818,7 @@ fn register_i18n_fns(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     linker.func_wrap("mlbot", "i18n_thread_load_locale_file",
         |mut c: Caller<'_, HostState>, p:i64,pn:i32, l:i64,ln:i32, d:i64,dn:i32| -> i32 {
             let path=rs!(&mut c,p,pn); let loc=rs!(&mut c,l,ln); let dom=rs!(&mut c,d,dn);
-            match qx::thread_load_locale_file(std::path::Path::new(&path), &loc, &dom){Ok(_)=>0,Err(_)=>-1}
+            match qx::thread_load_locale_file(&path, &loc, &dom){Ok(_)=>0,Err(_)=>-1}
         })?;
     linker.func_wrap("mlbot", "i18n_thread_load_locale_bin",
         |mut c: Caller<'_, HostState>, b:i64,bn:i32, l:i64,ln:i32, d:i64,dn:i32| -> i32 {
@@ -887,3 +889,7 @@ impl HostServices for StubServices {
     fn plugin_exec(&self, _n: &str, _p: &str) -> anyhow::Result<()> { Ok(()) }
     fn exec_self(&self, _p: &str, _a: &[String]) -> anyhow::Result<()> { Ok(()) }
 }
+
+pub fn install_http_notify(tx: tokio::sync::mpsc::UnboundedSender<(String,u64)>) { let _=HTTP_NOTIFY.set(tx); }
+pub fn take_http_resp(owner: &str, id: u64) -> Option<HttpResponse> { http_resp_map().lock().unwrap().remove(&(owner.to_string(), id)) }
+pub(crate) fn store_http_resp(owner:&str,id:u64,r:HttpResponse){ http_resp_map().lock().unwrap().insert((owner.to_string(),id),r); let _=(owner,id); }

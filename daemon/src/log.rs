@@ -543,7 +543,7 @@ impl Ev {
     /// 文本模式实际显示的 target：先查 i18n 的 `mlbot.target.<ascii target>`，
     /// 缺失（含 en_US 兜底也缺）时回退到内置中文，保证启动期没语言文件也能看日志。
     pub fn target_display(&self) -> String {
-        let key = format!("{}target.{}", crate::i18n::FRAMEWORK_PREFIX, self.target());
+        let key = format!("{}target.{}", crate::i18n::FRAMEWORK_DOMAIN, self.target());
         crate::i18n::lookup_global(&key)
             .unwrap_or_else(|| self.target_zh().to_string())
     }
@@ -619,7 +619,7 @@ impl Ev {
     /// 优先用当前语言的 `mlbot.log.msg.<事件名>` 模板，按事件字段做 `{field}` 占位替换；
     /// 该 key 缺失（例如语言包还没部署）时回退到内置中文。
     pub fn text(&self) -> String {
-        let key = format!("{}log.msg.{}", crate::i18n::FRAMEWORK_PREFIX, self.msg_id());
+        let key = format!("{}log.msg.{}", crate::i18n::FRAMEWORK_DOMAIN, self.msg_id());
         if let Some(tpl) = crate::i18n::lookup_global(&key) {
             return render_template(&tpl, &self.data());
         }
@@ -1127,7 +1127,7 @@ fn time_key(s: &str) -> Option<f64> {
 /// （如 zh_CN 的 "信息"、en_US 的 "Info"）。语言包缺失或该 key 未翻译时
 /// 回退到大写英文级别，保证启动期还没加载语言文件时日志照样可读。
 fn level_display(lvl: Level) -> String {
-    let key = format!("{}log.level.{}", crate::i18n::FRAMEWORK_PREFIX, lvl.as_str());
+    let key = format!("{}log.level.{}", crate::i18n::FRAMEWORK_DOMAIN, lvl.as_str());
     crate::i18n::lookup_global(&key)
         .unwrap_or_else(|| lvl.as_upper().to_string())
 }

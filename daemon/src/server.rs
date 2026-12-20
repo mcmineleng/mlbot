@@ -604,11 +604,11 @@ async fn handle_plugin_ctl(
         "enable" | "disable" => {
             crate::config::set_plugin_enabled(base_dir, plugin_id, op == "enable")
         }
-        "start" => pm.start_by_id(plugins_dir, plugin_id).await,
+        "start" => pm.start_by_id(plugin_id).await,
         "stop" => pm.stop_one(plugin_id).await,
         "restart" => {
             pm.stop_one(plugin_id).await?;
-            pm.start_by_id(plugins_dir, plugin_id).await
+            pm.start_by_id(plugin_id).await
         }
         "reload" => pm.reload_one(plugin_id).await,
         "remove" => {

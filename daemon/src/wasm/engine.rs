@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
-use wasmtime::{Config, Engine, Instance, Module, Store, TypedFunction};
+use wasmtime::{Config, Engine, Instance, Module, Store, TypedFunc};
 
 use super::host::HostState;
 use super::registry::mailbox_of;
@@ -95,9 +95,9 @@ pub struct WasmPlugin {
     store: Store<HostState>,
     instance: Instance,
     /// 缓存常用导出函数句柄（编译期静态签名检查）
-    main_fn: Option<TypedFunction<(i64,i32), i32>>,
-    stop_fn: Option<TypedFunction<(), ()>>,
-    reload_fn: Option<TypedFunction<(), i32>>,
+    main_fn: Option<TypedFunc<(i64,i32), i32>>,
+    stop_fn: Option<TypedFunc<(), ()>>,
+    reload_fn: Option<TypedFunc<(), i32>>,
 }
 
 impl WasmPlugin {
@@ -110,8 +110,9 @@ impl WasmPlugin {
 
         // 组装 imports：WASI + 宿主自定义 host_* 函数
         let mut linker = wasmtime::Linker::<HostState>::new(module.engine());
-        wasmtime_wasi::add_to_linker_sync(&mut linker, |s: &mut HostState| &mut s.wasi)
-            .context("注入 WASI 到 linker 失败")?;
+        // core wasm（preview1）WASI：用 preview1 专用注入，不能走 component-model 的 add_to_linker_sync
+        wasmtime_wasi::preview1::add_to_linker_sync(&mut linker, |s: &mut HostState| &mut s.wasi)
+            .context("注入 WASI(preview1) 到 linker 失败")?;
         super::host::register_host_functions(&mut linker)
             .context("注入 host_* 函数到 linker 失败")?;
 
@@ -119,9 +120,9 @@ impl WasmPlugin {
             .instantiate(&mut store, module)
             .context("实例化 wasm 插件失败（import 不满足？）")?;
 
-        let main_fn = instance.get_typed_function(&store, "plugin_main").ok();
-        let stop_fn = instance.get_typed_function(&store, "plugin_stop").ok();
-        let reload_fn = instance.get_typed_function(&mut store, "plugin_reload").ok();
+        let main_fn = instance.get_typed_func(&store, "plugin_main").ok();
+        let stop_fn = instance.get_typed_func(&store, "plugin_stop").ok();
+        let reload_fn = instance.get_typed_func(&mut store, "plugin_reload").ok();
 
         // 把 self 的 store 里 HostState 记一下插件名
         store.data_mut().plugin_name = name.to_string();
@@ -191,7 +192,7 @@ impl WasmPlugin {
         }
     }
 
-    fn call_with_str(&mut self, _f: TypedFunction<(i64, i32), ()>, _s: &str) -> Result<()> {
+    fn call_with_str(&mut self, _f: TypedFunc<(i64, i32), ()>, _s: &str) -> Result<()> {
         // TODO: 通过插件导出的 malloc 分配线性内存、写入字节、传 ptr/len。
         Ok(())
     }

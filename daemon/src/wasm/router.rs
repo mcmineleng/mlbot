@@ -1,4 +1,4 @@
-//! 插
+//! 路由表：path → plugin 解析（HTTP/WS）。
 //!
 //! 语义（对齐 register 声明的 RouteDecl）：
 //! - kind: exact（精确）| prefix（前缀贪婪，最长匹配）| root（根兜底，不覆盖已有）
@@ -13,7 +13,6 @@
 //!   插件调 host_uds_open(path) 拿一个 handle，宿主持有真正的 UDS 连接；
 //!   读写走 host_uds_send/recv（也可由插件把它绑到 WS：host_uds_ws_tunnel）。
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -79,14 +78,16 @@ impl Router {
         if let Some(r) = table.iter().find(|r| r.kind == Kind::Exact && r.path == path) {
             return Some((r.plugin.clone(), String::new()));
         }
-        let mut best: Option<(&Route, usize)> = None;
+        // (前缀长度, route, 剩余子路径)，取最长前缀
+        let mut best: Option<(usize, &Route, String)> = None;
         for r in table.iter().filter(|r| r.kind == Kind::Prefix) {
-            if let Some(rest) = strip_prefix(path, &r.path) {
+            if let Some(rest) = path.strip_prefix(&r.path) {
                 let l = r.path.len();
-                if best.map(|(_, n)| l > n).unwrap_or(true) { best = Some((r, rest)); }
+                let better = best.as_ref().map(|(n, _, _)| l > *n).unwrap_or(true);
+                if better { best = Some((l, r, rest.to_string())); }
             }
         }
-        if let Some((r, rest)) = best { return Some((r.plugin.clone(), rest)); }
+        if let Some((_, r, rest)) = best { return Some((r.plugin.clone(), rest)); }
         if let Some(r) = table.iter().find(|r| r.kind == Kind::Root) {
             return Some((r.plugin.clone(), path.to_string()));
         }
@@ -101,4 +102,10 @@ impl Router {
             mode: match r.mode { Mode::Normal => "normal", Mode::Force => "force" }.into(),
         }).collect()
     }
+}
+
+/// 全局 HTTP 路由表单例（进程级）。WS 表见 registry::ws_router。
+pub fn static_router() -> &'static Router {
+    static R: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+    R.get_or_init(Router::new)
 }
