@@ -11,9 +11,11 @@ clear = true
 script_runner = "@shell"
 script = '''
 prof="${MLBOT_PROFILE:-release}"
-# WASM 目标三元组：默认 wasm32-wasip2（与 .cargo/config.toml、SDK 文档一致），
-# 可用环境变量 WASM_TARGET 覆盖（若运行时要求 core module/preview1，改成 wasm32-wasip1）。
-wasm_target="${WASM_TARGET:-wasm32-wasip2}"
+# WASM 目标三元组：默认 wasm32-wasip1（core module + preview1，与 daemon engine.rs
+# 的 wasmtime::Linker + preview1 实例化、SDK 的 #[link(wasm_import_module="mlbot")]
+# core 导入约定一致）。wasip2 走 component model，不认 core 裸导入会链接失败。
+# 可用环境变量 WASM_TARGET 覆盖。
+wasm_target="${WASM_TARGET:-wasm32-wasip1}"
 bin=webui
 echo "[mlbot] plugin webui build profile=$prof target=$wasm_target bin=$bin"
 # 显式 --target 覆盖 .cargo/config.toml 的默认值，保证 Makefile 与配置一致。
