@@ -8,13 +8,19 @@
 //! HTTP 由宿主收，经 wasi:http/incoming-handler 调进本 wasm；控制走 host_* 函数。
 
 use mlbot_plugin_sdk as sdk;
-use sdk::{plugin_bus_handler, plugin_events, plugin_main, InCommand, InMessage};
+use sdk::{plugin_bus_handler, plugin_events, plugin_main};
 
 const BODY: &str = "<h1>Hello MLBot!</h1>";
 
-plugin_main!(main);
+// 回调名不要叫 `main`：bin crate 里 `fn main` 会被当成程序入口（须返回
+// Termination），与插件回调签名 `fn(String)->i32` 冲突（E0277）。
+// 回调改名为 `entry`，由 plugin_main! 生成 plugin_main 导出转调它。
+plugin_main!(entry);
 
-fn main(_cmdline: String) -> i32 {
+// wasi bin 需要一个入口占位；插件实际由宿主调用导出函数驱动，此 main 不会被调用。
+fn main() {}
+
+fn entry(_cmdline: String) -> i32 {
     // 声明式订阅：注册 hello 指令 + 监听消息 + 声明 http 根路由。不传插件 id。
     let decl = sdk::RegisterDecl {
         commands: vec!["hello".into()],
