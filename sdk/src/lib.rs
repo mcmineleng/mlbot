@@ -277,11 +277,10 @@ macro_rules! plugin_main {
 
         #[no_mangle]
         pub extern "C" fn plugin_reload() -> i32 { 0 }
-
-        /// 可选：插件主逻辑（宿主在独立线程调用 plugin_main）
-        #[no_mangle]
-        pub extern "C" fn plugin_bus(_json_ptr: i64, _json_len: i32) {}
     };
+    // 注：plugin_bus 不再在此生成，改由 plugin_bus_handler! 提供，
+    // 避免与 plugin_bus_handler! 重复定义（E0428）。未用 bus 的插件
+    // 不导出 plugin_bus，宿主 get_typed_func 取不到会安全跳过。
 }
 
 /// 生成事件接收导出。
@@ -293,7 +292,7 @@ macro_rules! plugin_main {
 /// ```
 #[macro_export]
 macro_rules! plugin_events {
-    { $( message |$m:ident| $mb:block )? $( command |$c:ident| $cb:block )? $( log |$l:ident| $lb:block )? } => {
+    { $( message |$m:ident $(: $_mt:ty)?| $mb:block )? $( command |$c:ident $(: $_ct:ty)?| $cb:block )? $( log |$l:ident $(: $_lt:ty)?| $lb:block )? } => {
         $( #[no_mangle] pub extern "C" fn plugin_event_message(p: i64, l: i32) {
             let raw = unsafe { std::slice::from_raw_parts(p as *const u8, l as usize) };
             if let Ok($m) = serde_json::from_slice::<$crate::InMessage>(raw) { $mb }
