@@ -292,19 +292,28 @@ macro_rules! plugin_main {
 /// ```
 #[macro_export]
 macro_rules! plugin_events {
-    { $( message |$m:ident $(: $_mt:ty)?| $mb:block )? $( command |$c:ident $(: $_ct:ty)?| $cb:block )? $( log |$l:ident $(: $_lt:ty)?| $lb:block )? } => {
-        $( #[no_mangle] pub extern "C" fn plugin_event_message(p: i64, l: i32) {
+    // TT-muncher：逐条消费 arm，支持 message/command/log 任意顺序、类型注解可选。
+    () => {};
+    ( message |$m:ident $(: $_mt:ty)?| $mb:block $($rest:tt)* ) => {
+        #[no_mangle] pub extern "C" fn plugin_event_message(p: i64, l: i32) {
             let raw = unsafe { std::slice::from_raw_parts(p as *const u8, l as usize) };
             if let Ok($m) = serde_json::from_slice::<$crate::InMessage>(raw) { $mb }
-        } )?
-        $( #[no_mangle] pub extern "C" fn plugin_event_command(p: i64, l: i32) {
+        }
+        $crate::plugin_events! { $($rest)* }
+    };
+    ( command |$c:ident $(: $_ct:ty)?| $cb:block $($rest:tt)* ) => {
+        #[no_mangle] pub extern "C" fn plugin_event_command(p: i64, l: i32) {
             let raw = unsafe { std::slice::from_raw_parts(p as *const u8, l as usize) };
             if let Ok($c) = serde_json::from_slice::<$crate::InCommand>(raw) { $cb }
-        } )?
-        $( #[no_mangle] pub extern "C" fn plugin_event_log(p: i64, l: i32) {
+        }
+        $crate::plugin_events! { $($rest)* }
+    };
+    ( log |$l:ident $(: $_lt:ty)?| $lb:block $($rest:tt)* ) => {
+        #[no_mangle] pub extern "C" fn plugin_event_log(p: i64, l: i32) {
             let raw = unsafe { std::slice::from_raw_parts(p as *const u8, l as usize) };
             if let Ok($l) = serde_json::from_slice::<serde_json::Value>(raw) { $lb }
-        } )?
+        }
+        $crate::plugin_events! { $($rest)* }
     };
 }
 
